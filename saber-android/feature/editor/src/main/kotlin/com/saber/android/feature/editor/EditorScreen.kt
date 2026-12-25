@@ -1,6 +1,9 @@
 package com.saber.android.feature.editor
 
 import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -10,9 +13,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
@@ -21,10 +24,14 @@ import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.LockOpen
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -50,6 +57,7 @@ import com.saber.android.core.model.StrokePoint
 import com.saber.android.core.model.ToolboxDockPosition
 import com.saber.android.engine.ink.InkCanvasCallbacks
 import com.saber.android.engine.ink.LowLatencyInkCanvasView
+import com.saber.android.engine.ink.RulerState
 import java.io.File
 
 @Composable
@@ -63,7 +71,16 @@ fun EditorScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val surroundColor = SaberThemeExtras.colors.canvasSurround.toArgb()
+    val primaryColorInt = MaterialTheme.colorScheme.primary.toArgb()
+    val pillBgInt = SaberThemeExtras.colors.pillBackground.toArgb()
     var canvasViewRef by remember { mutableStateOf<LowLatencyInkCanvasView?>(null) }
+    var showRenameDialog by remember { mutableStateOf(false) }
+
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importImageToCurrentPage(uri)
+        }
+    }
 
     LaunchedEffect(noteId) {
         viewModel.openNote(noteId, isDarkTheme)
@@ -99,25 +116,40 @@ fun EditorScreen(
     val invertCanvas = isDarkTheme && uiState.document.darkModeAutoInvert
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Layer 1–3: Native 4ms Front-Buffered Ink Canvas bleeding edge-to-edge
+        // Continuous Multi-Page GPU Vector Ink Surface (zero blurry bitmap upscaling, non-blocking Ruler!)
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
                 LowLatencyInkCanvasView(ctx).apply {
                     callbacks = object : InkCanvasCallbacks {
-                        override fun onStrokeCommitted(stroke: InkStroke) = viewModel.commitStroke(stroke)
-                        override fun onStrokesErased(updatedStrokes: List<InkStroke>) =
-                            viewModel.replacePageStrokesAfterErase(updatedStrokes)
-                        override fun onLassoCompleted(lassoPoints: List<StrokePoint>) =
-                            viewModel.completeLasso(lassoPoints)
+                        override fun onCanvasTouchStarted() = viewModel.dismissPopover()
+                        override fun onStrokeCommitted(pageIndex: Int, stroke: InkStroke) =
+                            viewModel.commitStroke(pageIndex, stroke)
+                        override fun onStrokesErased(pageIndex: Int, updatedStrokes: List<InkStroke>) =
+                            viewModel.replacePageStrokesAfterErase(pageIndex, updatedStrokes)
+                        override fun onLassoCompleted(pageIndex: Int, lassoPoints: List<StrokePoint>) =
+                            viewModel.completeLasso(pageIndex, lassoPoints)
+                        override fun onLassoTapped(pageIndex: Int, x: Float, y: Float) =
+                            viewModel.tapLassoAt(pageIndex, x, y)
                         override fun onSelectionDragged(dx: Float, dy: Float) = viewModel.dragSelection(dx, dy)
+                        override fun onSelectionTransformed(scaleDelta: Float, rotationDeltaRad: Float) =
+                            viewModel.transformSelectionLive(scaleDelta, rotationDeltaRad)
                         override fun onSelectionDragEnded() = viewModel.finishSelectionDrag()
-                        override fun onStudyTapeAdded(rect: RectBounds) = viewModel.addStudyTape(rect)
-                        override fun onStudyTapeTapped(tapeId: String) = viewModel.toggleStudyTape(tapeId)
-                        override fun onInsertSpaceDragged(cutY: Float, deltaY: Float) =
-                            viewModel.applyInsertSpace(cutY, deltaY)
-                        override fun onTextBoxRequested(x: Float, y: Float, isStickyNote: Boolean) =
-                            viewModel.addFloatingTextBox(x, y, isStickyNote)
+                        override fun onStudyTapeAdded(pageIndex: Int, rect: RectBounds) =
+                            viewModel.addStudyTape(pageIndex, rect)
+                        override fun onStudyTapeTapped(pageIndex: Int, tapeId: String) =
+                            viewModel.toggleStudyTape(pageIndex, tapeId)
+                        override fun onInsertSpaceDragged(pageIndex: Int, cutY: Float, deltaY: Float) =
+                            viewModel.applyInsertSpace(pageIndex, cutY, deltaY)
+                        override fun onTextBoxRequested(pageIndex: Int, x: Float, y: Float, isStickyNote: Boolean) =
+                            viewModel.addFloatingTextBox(pageIndex, x, y, isStickyNote)
+                        override fun onTableRequested(pageIndex: Int, x: Float, y: Float) =
+                            viewModel.addTable(pageIndex, x, y)
+                        override fun onRulerMoved(rulerState: RulerState) = viewModel.onRulerMoved(rulerState)
+                        override fun onActivePageChanged(pageIndex: Int) = viewModel.onActivePageScrolled(pageIndex)
+                        override fun onAddPageRequested() {
+                            viewModel.addNewPageAfterCurrent()
+                        }
                         override fun onTwoFingerTapUndo() = viewModel.undo()
                         override fun onThreeFingerTapRedo() = viewModel.redo()
                         override fun onViewportChanged(scale: Float, offsetX: Float, offsetY: Float) =
@@ -128,22 +160,57 @@ fun EditorScreen(
             },
             update = { view ->
                 view.updateState(
-                    page = uiState.currentPage,
-                    pdfPageBitmap = uiState.pdfPageBitmap,
+                    documentPages = uiState.document.pages,
+                    mode = uiState.document.canvasMode,
+                    activePageIndex = uiState.currentPageIndex,
+                    pdfPageBitmaps = uiState.pdfPageBitmaps,
                     toolConfiguration = uiState.toolConfig,
                     invertDark = invertCanvas,
                     selectedIds = uiState.selectedStrokeIds,
+                    selectedOnPageIndex = uiState.selectedPageIndex,
                     ruler = uiState.rulerState,
+                    isZoomboxVisible = uiState.zoomboxVisible,
+                    zoomboxRect = uiState.zoomboxRegion,
                     twoFingerUndo = uiState.twoFingerUndoEnabled,
                     isZoomLocked = uiState.zoomLocked,
                     surroundColor = surroundColor,
+                    accentColor = primaryColorInt,
+                    pillColor = pillBgInt,
                 )
             },
         )
 
-        // Draggable Floating Text Boxes & Pastel Sticky Notes
+        // Multi-Page Interactive Tables Overlay (non-blocking during Pen drawing!)
+        FloatingTablesOverlay(
+            pages = uiState.document.pages,
+            canvasMode = uiState.document.canvasMode,
+            activeTool = uiState.toolConfig.activeTool,
+            selectedTableId = uiState.selectedTableId,
+            viewportScale = uiState.viewportScale,
+            viewportOffsetX = uiState.viewportOffsetX,
+            viewportOffsetY = uiState.viewportOffsetY,
+            isDarkTheme = isDarkTheme,
+            onSelectTable = viewModel::selectTable,
+            onUpdateTable = viewModel::updateTable,
+            onDeleteTable = viewModel::deleteTable,
+        )
+
+        // Multi-Page Embedded Image Handles Overlay (only active during Image / Lasso tools)
+        FloatingImagesOverlay(
+            pages = uiState.document.pages,
+            canvasMode = uiState.document.canvasMode,
+            activeTool = uiState.toolConfig.activeTool,
+            viewportScale = uiState.viewportScale,
+            viewportOffsetX = uiState.viewportOffsetX,
+            viewportOffsetY = uiState.viewportOffsetY,
+            onUpdateImage = viewModel::updateImage,
+            onDeleteImage = viewModel::deleteImage,
+        )
+
+        // Multi-Page Draggable & Resizable Floating Text Boxes + Pastel Sticky Notes
         FloatingTextBoxesOverlay(
-            textBoxes = uiState.currentPage.textBoxes,
+            pages = uiState.document.pages,
+            canvasMode = uiState.document.canvasMode,
             viewportScale = uiState.viewportScale,
             viewportOffsetX = uiState.viewportOffsetX,
             viewportOffsetY = uiState.viewportOffsetY,
@@ -152,13 +219,13 @@ fun EditorScreen(
             onDeleteBox = viewModel::deleteTextBox,
         )
 
-        // Interactive Ruler / Protractor / Set Square Overlay
-        InteractiveRulerOverlay(
+        // Compact NON-BLOCKING Ruler Angle / Mode / Close Badge (leaves canvas 100% drawable!)
+        RulerFloatingBadge(
             rulerState = uiState.rulerState,
             viewportScale = uiState.viewportScale,
             viewportOffsetX = uiState.viewportOffsetX,
             viewportOffsetY = uiState.viewportOffsetY,
-            onUpdateRuler = viewModel::updateRuler,
+            onCycleMode = viewModel::cycleRulerMode,
             onClose = { viewModel.toggleRuler() },
         )
 
@@ -179,6 +246,7 @@ fun EditorScreen(
                 },
                 onSelectTab = { tabId -> viewModel.openNote(tabId, isDarkTheme) },
                 onCloseTab = { tabId -> viewModel.closeTab(tabId, onNavigateBack) },
+                onRenameActiveNote = { showRenameDialog = true },
                 onUndo = viewModel::undo,
                 onRedo = viewModel::redo,
                 onToggleBookmark = viewModel::toggleCurrentPageBookmark,
@@ -194,17 +262,18 @@ fun EditorScreen(
                     rulerVisible = uiState.rulerState.visible,
                     zoomboxVisible = uiState.zoomboxVisible,
                     onSelectTool = viewModel::selectTool,
+                    onToggleRuler = { viewModel.toggleRuler() },
+                    onToggleZoombox = viewModel::toggleZoombox,
+                    onInsertImageClick = { imagePicker.launch(arrayOf("image/*")) },
                     onSelectQuickColor = viewModel::selectQuickColor,
                     onSelectQuickSize = viewModel::selectQuickSize,
                     onToggleColorPalette = { viewModel.togglePopover(EditorPopover.COLOR_PALETTE) },
-                    onToggleStudyTools = { viewModel.togglePopover(EditorPopover.STUDY_TOOLS) },
                     onToggleFingerDrawing = {
                         viewModel.updateToolConfig { it.copy(fingerDrawingEnabled = !it.fingerDrawingEnabled) }
                     },
                 )
             }
 
-            // Anchored Popover floats directly beneath the top chrome
             EditorAnchoredPopover(
                 uiState = uiState,
                 onDismiss = viewModel::dismissPopover,
@@ -214,7 +283,14 @@ fun EditorScreen(
                 onToggleRuler = viewModel::toggleRuler,
                 onToggleZoombox = viewModel::toggleZoombox,
                 onToggleAllTapes = viewModel::toggleAllStudyTapes,
+                onUpdatePendingTable = viewModel::updatePendingTableConfig,
+                onInsertTableNow = { viewModel.addTable() },
+                onPasteClipboard = viewModel::pasteCopiedStrokes,
                 onSetTemplate = viewModel::setCurrentPageTemplate,
+                onSetPaperColor = viewModel::setCurrentPageColor,
+                onSetLineSpacing = viewModel::setCurrentPageLineSpacing,
+                onToggleOrientation = viewModel::toggleCurrentPageOrientation,
+                onSetCanvasMode = viewModel::setCanvasMode,
                 onSetDock = viewModel::setDockPosition,
                 onToggleDarkInvert = viewModel::toggleDarkModeAutoInvert,
                 onExportPdf = { viewModel.exportToPdf { shareFile(it, "application/pdf") } },
@@ -222,7 +298,7 @@ fun EditorScreen(
             )
         }
 
-        // Bottom Floating Chrome: Selection Pill, Zoombox, Docked-Bottom Toolbox, Page & Zoom HUD
+        // Bottom Floating Chrome: Selection Pill (with Unlock!), Zoombox, Bottom Toolbox, Page & Zoom HUD
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -233,10 +309,14 @@ fun EditorScreen(
         ) {
             FloatingSelectionPill(
                 selectedCount = uiState.selectedStrokeIds.size,
+                isLocked = uiState.selectedStrokesAllLocked,
                 onRecolor = viewModel::recolorSelectedStrokes,
                 onStraighten = viewModel::straightenSelectedHandwriting,
+                onScaleDown = { viewModel.transformSelectedStrokes(scale = 0.88f) },
+                onScaleUp = { viewModel.transformSelectedStrokes(scale = 1.14f) },
                 onRotateLeft = { viewModel.transformSelectedStrokes(rotationDegrees = -15f) },
                 onRotateRight = { viewModel.transformSelectedStrokes(rotationDegrees = 15f) },
+                onCopy = viewModel::copySelectedStrokes,
                 onDuplicate = viewModel::duplicateSelectedStrokes,
                 onToggleLock = viewModel::toggleLockSelectedStrokes,
                 onDelete = viewModel::deleteSelectedStrokes,
@@ -248,7 +328,8 @@ fun EditorScreen(
                 region = uiState.zoomboxRegion,
                 page = uiState.currentPage,
                 toolConfig = uiState.toolConfig,
-                onStrokeDrawnInZoombox = viewModel::commitStroke,
+                invertForDarkMode = invertCanvas,
+                onStrokeDrawnInZoombox = { stroke -> viewModel.commitStroke(uiState.currentPageIndex, stroke) },
                 onAdvanceNext = { viewModel.advanceZoombox(nextLine = false) },
                 onAdvanceNextLine = { viewModel.advanceZoombox(nextLine = true) },
                 onClose = viewModel::toggleZoombox,
@@ -261,10 +342,12 @@ fun EditorScreen(
                     rulerVisible = uiState.rulerState.visible,
                     zoomboxVisible = uiState.zoomboxVisible,
                     onSelectTool = viewModel::selectTool,
+                    onToggleRuler = { viewModel.toggleRuler() },
+                    onToggleZoombox = viewModel::toggleZoombox,
+                    onInsertImageClick = { imagePicker.launch(arrayOf("image/*")) },
                     onSelectQuickColor = viewModel::selectQuickColor,
                     onSelectQuickSize = viewModel::selectQuickSize,
                     onToggleColorPalette = { viewModel.togglePopover(EditorPopover.COLOR_PALETTE) },
-                    onToggleStudyTools = { viewModel.togglePopover(EditorPopover.STUDY_TOOLS) },
                     onToggleFingerDrawing = {
                         viewModel.updateToolConfig { it.copy(fingerDrawingEnabled = !it.fingerDrawingEnabled) }
                     },
@@ -272,7 +355,7 @@ fun EditorScreen(
                 )
             }
 
-            // Compact Page Switcher + Zoom % HUD Capsule
+            // Compact Page Jump + Zoom % HUD Capsule (also tracks live continuous scroll!)
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -283,7 +366,11 @@ fun EditorScreen(
                             icon = Icons.Rounded.ChevronLeft,
                             contentDescription = "Previous Page",
                             enabled = uiState.currentPageIndex > 0,
-                            onClick = { viewModel.selectPage(uiState.currentPageIndex - 1) },
+                            onClick = {
+                                val target = (uiState.currentPageIndex - 1).coerceAtLeast(0)
+                                viewModel.selectPage(target)
+                                canvasViewRef?.scrollToPage(target)
+                            },
                             size = 28.dp,
                             iconSize = 18.dp,
                         )
@@ -298,14 +385,22 @@ fun EditorScreen(
                             icon = Icons.Rounded.ChevronRight,
                             contentDescription = "Next Page",
                             enabled = uiState.currentPageIndex < uiState.document.pages.lastIndex,
-                            onClick = { viewModel.selectPage(uiState.currentPageIndex + 1) },
+                            onClick = {
+                                val target = (uiState.currentPageIndex + 1).coerceAtMost(uiState.document.pages.lastIndex)
+                                viewModel.selectPage(target)
+                                canvasViewRef?.scrollToPage(target)
+                            },
                             size = 28.dp,
                             iconSize = 18.dp,
                         )
                         PillIconButton(
                             icon = Icons.Rounded.Add,
                             contentDescription = "Insert Page",
-                            onClick = viewModel::addNewPageAfterCurrent,
+                            onClick = {
+                                val nextIdx = uiState.currentPageIndex + 1
+                                viewModel.addNewPageAfterCurrent()
+                                canvasViewRef?.post { canvasViewRef?.scrollToPage(nextIdx) }
+                            },
                             size = 28.dp,
                             iconSize = 16.dp,
                         )
@@ -317,8 +412,10 @@ fun EditorScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        val baseFit = (canvasViewRef?.baseFitScale ?: 1f).coerceAtLeast(0.1f)
+                        val zoomPercent = kotlin.math.round((uiState.viewportScale / baseFit) * 100f).toInt()
                         Text(
-                            text = "${(uiState.viewportScale * 100).toInt()}%",
+                            text = "$zoomPercent%",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.clickable { canvasViewRef?.resetZoom() },
@@ -341,7 +438,35 @@ fun EditorScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .windowInsetsPadding(WindowInsets.navigationBars)
-                .padding(bottom = 60.dp),
+                .padding(bottom = 124.dp),
+        )
+    }
+
+    if (showRenameDialog) {
+        var draftTitle by remember(uiState.document.id) { mutableStateOf(uiState.document.title) }
+        AlertDialog(
+            onDismissRequest = { showRenameDialog = false },
+            title = { Text("Rename Note") },
+            text = {
+                OutlinedTextField(
+                    value = draftTitle,
+                    onValueChange = { draftTitle = it },
+                    label = { Text("Note title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.renameDocument(draftTitle)
+                        showRenameDialog = false
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showRenameDialog = false }) { Text("Cancel") }
+            },
         )
     }
 
@@ -350,8 +475,15 @@ fun EditorScreen(
             pages = uiState.document.pages,
             currentPageIndex = uiState.currentPageIndex,
             onDismiss = { viewModel.setShowPageOverview(false) },
-            onSelectPage = viewModel::selectPage,
-            onAddPage = viewModel::addNewPageAfterCurrent,
+            onSelectPage = { idx ->
+                viewModel.selectPage(idx)
+                canvasViewRef?.scrollToPage(idx)
+            },
+            onAddPage = {
+                val nextIdx = uiState.currentPageIndex + 1
+                viewModel.addNewPageAfterCurrent()
+                canvasViewRef?.post { canvasViewRef?.scrollToPage(nextIdx) }
+            },
             onDuplicatePage = viewModel::duplicatePage,
             onMovePage = viewModel::movePage,
             onDeletePage = viewModel::deletePage,

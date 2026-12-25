@@ -139,18 +139,33 @@ class NoteRepository @Inject constructor(
         canvasMode: CanvasMode = CanvasMode.PAGED_VERTICAL,
         paperTemplate: PaperTemplate = PaperTemplate.RULED,
         paperSize: PaperSize = PaperSize.A4,
+        backgroundColorArgb: Long = 0xFFFFFFFF,
+        landscape: Boolean = false,
         pdfSourcePath: String? = null,
         pageCount: Int = 1,
+        pageSizes: List<Pair<Float, Float>> = emptyList(),
         initialTextBoxes: List<FloatingTextBox> = emptyList(),
     ): String {
         val now = System.currentTimeMillis()
         val id = UUID.randomUUID().toString()
+        val defaultW = if (landscape) paperSize.heightPt else paperSize.widthPt
+        val defaultH = if (landscape) paperSize.widthPt else paperSize.heightPt
         val pages = (0 until pageCount.coerceAtLeast(1)).map { idx ->
+            val explicitSize = pageSizes.getOrNull(idx)
             NotePage(
                 index = idx,
-                width = if (canvasMode == CanvasMode.INFINITE) 2400f else paperSize.widthPt,
-                height = if (canvasMode == CanvasMode.INFINITE) 2400f else paperSize.heightPt,
+                width = when {
+                    explicitSize != null -> explicitSize.first
+                    canvasMode == CanvasMode.INFINITE -> 2400f
+                    else -> defaultW
+                },
+                height = when {
+                    explicitSize != null -> explicitSize.second
+                    canvasMode == CanvasMode.INFINITE -> 2400f
+                    else -> defaultH
+                },
                 paperTemplate = paperTemplate,
+                backgroundColorArgb = backgroundColorArgb,
                 pdfPageIndex = if (pdfSourcePath != null) idx else null,
                 textBoxes = if (idx == 0) initialTextBoxes else emptyList(),
             )
@@ -197,9 +212,9 @@ class NoteRepository @Inject constructor(
     suspend fun saveDocument(document: NoteDocument) {
         val now = System.currentTimeMillis()
         val thumbPath = documentStore.saveDocument(document)
-        val searchable = document.pages
-            .flatMap { it.textBoxes }
-            .joinToString(" ") { it.text }
+        val textBoxWords = document.pages.flatMap { it.textBoxes }.map { it.text }
+        val tableWords = document.pages.flatMap { it.tables }.flatMap { it.cells.flatten() }
+        val searchable = (textBoxWords + tableWords).filter { it.isNotBlank() }.joinToString(" ")
         val existing = noteDao.getById(document.id)
         if (existing == null) {
             noteDao.upsert(

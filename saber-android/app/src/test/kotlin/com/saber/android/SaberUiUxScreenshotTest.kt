@@ -34,6 +34,7 @@ import com.saber.android.core.model.ShapeKind
 import com.saber.android.core.model.StrokePoint
 import com.saber.android.core.model.StudyTapeItem
 import com.saber.android.core.model.ToolType
+import com.saber.android.core.pdf.OfficeDocumentImporter
 import com.saber.android.core.pdf.PdfDocumentManager
 import com.saber.android.engine.ink.HoldToDrawRecognizer
 import com.saber.android.feature.editor.EditorScreen
@@ -76,6 +77,7 @@ class SaberUiUxScreenshotTest {
     private lateinit var repository: NoteRepository
     private lateinit var prefsRepository: PreferencesRepository
     private lateinit var pdfManager: PdfDocumentManager
+    private lateinit var officeImporter: OfficeDocumentImporter
 
     private val screenshotDir: File by lazy {
         val customPath = System.getProperty("saber.screenshot.dir")
@@ -92,6 +94,7 @@ class SaberUiUxScreenshotTest {
         repository = NoteRepository(db.noteDao(), db.folderDao(), db.tagDao(), store)
         prefsRepository = PreferencesRepository(context)
         pdfManager = PdfDocumentManager(context)
+        officeImporter = OfficeDocumentImporter(context)
     }
 
     @After
@@ -103,7 +106,7 @@ class SaberUiUxScreenshotTest {
     @Config(qualifiers = "w1024dp-h700dp-xhdpi")
     fun homeTabletLight_masterDetailSearchAndQuickCreate() {
         runBlocking { seedRichWorkspace() }
-        val viewModel = HomeViewModel(repository, prefsRepository, pdfManager)
+        val viewModel = HomeViewModel(repository, prefsRepository, pdfManager, officeImporter)
 
         composeRule.setContent {
             SaberTheme(darkTheme = false, oledDark = false) {
@@ -117,7 +120,6 @@ class SaberUiUxScreenshotTest {
 
         waitUntilSettled { viewModel.uiState.value.notes.size >= 4 }
 
-        // Verify Master-Detail sidebar & cards
         composeRule.onNodeWithText("Saber").assertIsDisplayed()
         composeRule.onAllNodesWithText("All Notes").onFirst().assertIsDisplayed()
         composeRule.onNodeWithText("Calculus III — Vector Fields").assertIsDisplayed()
@@ -126,7 +128,6 @@ class SaberUiUxScreenshotTest {
 
         saveCompositeWindowScreenshot("01_home_tablet_light.png")
 
-        // Test live FTS search interaction
         composeRule.onNodeWithText("Search notes & text…").performTextInput("Calculus")
         waitUntilSettled {
             viewModel.uiState.value.notes.size == 1 &&
@@ -134,14 +135,15 @@ class SaberUiUxScreenshotTest {
         }
         composeRule.onNodeWithText("Calculus III — Vector Fields").assertIsDisplayed()
 
-        // Open Quick Create Modal Bottom Sheet and verify visual template picker
         composeRule.onNodeWithText("New Note").performClick()
         composeRule.waitForIdle()
         ShadowLooper.idleMainLooper()
-        composeRule.onNodeWithText("Create New Note").assertIsDisplayed()
+        composeRule.onNodeWithText("Create or Import Note").assertIsDisplayed()
         composeRule.onNodeWithText("Paper Template").assertIsDisplayed()
         composeRule.onNodeWithText("Import PDF").assertIsDisplayed()
-        composeRule.onNodeWithText("Import .sbn2").assertIsDisplayed()
+        composeRule.onNodeWithText("Word (.docx)").assertIsDisplayed()
+        composeRule.onNodeWithText("Slides (.pptx)").assertIsDisplayed()
+        composeRule.onNodeWithText("Saber .sbn2").assertIsDisplayed()
 
         saveCompositeWindowScreenshot("02_home_quick_create_sheet.png")
     }
@@ -150,7 +152,7 @@ class SaberUiUxScreenshotTest {
     @Config(qualifiers = "w1024dp-h700dp-xhdpi")
     fun homeTabletOledDark_rendersTrueBlackSurfaceLadder() {
         runBlocking { seedRichWorkspace() }
-        val viewModel = HomeViewModel(repository, prefsRepository, pdfManager)
+        val viewModel = HomeViewModel(repository, prefsRepository, pdfManager, officeImporter)
 
         composeRule.setContent {
             SaberTheme(darkTheme = true, oledDark = true) {
@@ -171,7 +173,7 @@ class SaberUiUxScreenshotTest {
     @Config(qualifiers = "w412dp-h892dp-xxhdpi")
     fun homePhoneCompact_rendersFloatingBottomPillAndFavoritesSwitch() {
         runBlocking { seedRichWorkspace() }
-        val viewModel = HomeViewModel(repository, prefsRepository, pdfManager)
+        val viewModel = HomeViewModel(repository, prefsRepository, pdfManager, officeImporter)
 
         composeRule.setContent {
             SaberTheme(darkTheme = false, oledDark = false) {
@@ -191,7 +193,6 @@ class SaberUiUxScreenshotTest {
 
         saveCompositeWindowScreenshot("04_home_phone_compact_light.png")
 
-        // Tap Favorites in floating bottom pill -> only favorited notes show
         composeRule.onNodeWithContentDescription("Favorites").performClick()
         waitUntilSettled {
             viewModel.uiState.value.notes.size == 2 &&
@@ -224,7 +225,6 @@ class SaberUiUxScreenshotTest {
                 viewModel.uiState.value.openTabs.size == 2
         }
 
-        // Verify Multi-Note Tabs, Floating Toolbox, Page & Zoom HUD
         composeRule.onNodeWithText("Calculus III — Vector Fields").assertIsDisplayed()
         composeRule.onNodeWithText("Organic Chemistry Lab").assertIsDisplayed()
         composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
@@ -232,20 +232,21 @@ class SaberUiUxScreenshotTest {
         composeRule.onNodeWithContentDescription("Highlighter").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Eraser").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Lasso Select").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Table").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Ruler").assertIsDisplayed()
 
         val rootBoundsBefore = composeRule.onRoot().getUnclippedBoundsInRoot()
         saveCompositeWindowScreenshot("05_editor_tablet_light.png")
 
-        // Tap active Pen tool to open Anchored Pen Settings Popover with Live Stroke Preview
         composeRule.onNodeWithContentDescription("Pen").performClick()
         composeRule.waitForIdle()
         ShadowLooper.idleMainLooper()
 
-        composeRule.onNodeWithText("Pen & Smart Gestures").assertIsDisplayed()
+        composeRule.onNodeWithText("Pen & Handwriting Optimizer").assertIsDisplayed()
+        composeRule.onNodeWithText("Post-Stroke Smoothing").assertIsDisplayed()
         composeRule.onNodeWithText("Hold-to-Draw Shapes").assertIsDisplayed()
         composeRule.onNodeWithText("Scribble-to-Erase").assertIsDisplayed()
 
-        // Zero-reflow guarantee: root container geometry remains identical
         val rootBoundsAfter = composeRule.onRoot().getUnclippedBoundsInRoot()
         assertEquals(rootBoundsBefore, rootBoundsAfter)
 
@@ -274,7 +275,6 @@ class SaberUiUxScreenshotTest {
             viewModel.uiState.value.isLoaded && viewModel.uiState.value.document.id == note1Id
         }
 
-        // Enable Interactive Straight-Edge Ruler tilted at 15 degrees and select strokes for Selection Pill
         viewModel.toggleRuler(RulerMode.STRAIGHT_EDGE)
         viewModel.updateRuler { it.copy(centerX = 520f, centerY = 390f, angleDegrees = 15f) }
         viewModel.completeLasso(
@@ -291,7 +291,7 @@ class SaberUiUxScreenshotTest {
 
         composeRule.onNodeWithText("15.0°").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Straighten Handwriting").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Duplicate").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Copy / Duplicate").assertIsDisplayed()
 
         saveCompositeWindowScreenshot("07_editor_tablet_oled_ruler_selection.png")
     }
@@ -320,7 +320,7 @@ class SaberUiUxScreenshotTest {
         viewModel.toggleZoombox()
         waitUntilSettled { viewModel.uiState.value.zoomboxVisible }
 
-        composeRule.onNodeWithText("Zoombox (", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("Zoombox • Page 1").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Next Line").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Advance Right").assertIsDisplayed()
 

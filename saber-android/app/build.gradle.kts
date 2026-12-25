@@ -14,8 +14,8 @@ android {
         applicationId = "com.saber.android.native"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "2.0.0-alpha01"
+        versionCode = 2
+        versionName = "2.0.0-alpha02"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -57,6 +57,9 @@ android {
             all { test ->
                 System.getProperty("saber.screenshot.dir")?.let {
                     test.systemProperty("saber.screenshot.dir", it)
+                }
+                System.getProperty("saber.qa.dir")?.let {
+                    test.systemProperty("saber.qa.dir", it)
                 }
             }
         }

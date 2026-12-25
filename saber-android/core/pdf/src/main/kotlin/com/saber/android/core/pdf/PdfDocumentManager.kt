@@ -2,12 +2,14 @@ package com.saber.android.core.pdf
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrix
 import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
@@ -32,9 +34,15 @@ data class PdfImportResult(
     val pageSizes: List<Pair<Float, Float>>,
 )
 
+data class ImportedImageResult(
+    val localPath: String,
+    val width: Int,
+    val height: Int,
+)
+
 /**
  * Off-main-thread Android PdfRenderer wrapper with LRU tile caching for crisp zoomed PDF
- * backgrounds and vector/stroke PDF export.
+ * backgrounds, image asset importer, and full-fidelity vector PDF export (including tables & images).
  */
 @Singleton
 class PdfDocumentManager @Inject constructor(
@@ -42,10 +50,11 @@ class PdfDocumentManager @Inject constructor(
 ) {
     private val mutex = Mutex()
     private val pdfsDir: File get() = File(context.filesDir, "pdfs").apply { mkdirs() }
+    private val imagesDir: File get() = File(context.filesDir, "images").apply { mkdirs() }
     private val exportsDir: File get() = File(context.cacheDir, "exports").apply { mkdirs() }
 
-    private val tileCache = object : LruCache<String, Bitmap>(32 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = value.byteCount / 1024
+    private val tileCache = object : LruCache<String, Bitmap>(48 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
     suspend fun importPdfFromUri(uri: Uri): PdfImportResult = withContext(Dispatchers.IO) {
@@ -55,6 +64,19 @@ class PdfDocumentManager @Inject constructor(
         } ?: throw IllegalStateException("Cannot open PDF URI: $uri")
 
         inspectPdfFile(dest.absolutePath)
+    }
+
+    suspend fun importImageFromUri(uri: Uri): ImportedImageResult = withContext(Dispatchers.IO) {
+        val dest = File(imagesDir, "${UUID.randomUUID()}.png")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            FileOutputStream(dest).use { output -> input.copyTo(output) }
+        } ?: throw IllegalStateException("Cannot open image URI: $uri")
+
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(dest.absolutePath, opts)
+        val w = opts.outWidth.coerceAtLeast(240)
+        val h = opts.outHeight.coerceAtLeast(180)
+        ImportedImageResult(localPath = dest.absolutePath, width = w, height = h)
     }
 
     suspend fun inspectPdfFile(localPath: String): PdfImportResult = withContext(Dispatchers.IO) {
@@ -93,17 +115,28 @@ class PdfDocumentManager @Inject constructor(
             val file = File(localPath)
             if (!file.exists()) return@withContext null
 
-            val rendered = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    if (pageIndex !in 0 until renderer.pageCount) return@use null
-                    renderer.openPage(pageIndex).use { page ->
-                        val aspect = page.height.toFloat() / page.width.coerceAtLeast(1)
-                        val heightPx = (clampedWidth * aspect).toInt().coerceAtLeast(1)
-                        val bitmap = Bitmap.createBitmap(clampedWidth, heightPx, Bitmap.Config.ARGB_8888)
-                        bitmap.eraseColor(Color.WHITE)
-                        page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        if (invertForDarkMode) invertBitmapSmart(bitmap) else bitmap
+            val rendered = runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        if (pageIndex !in 0 until renderer.pageCount) return@use null
+                        renderer.openPage(pageIndex).use { page ->
+                            val aspect = page.height.toFloat() / page.width.coerceAtLeast(1)
+                            val heightPx = (clampedWidth * aspect).toInt().coerceAtLeast(1)
+                            val bitmap = Bitmap.createBitmap(clampedWidth, heightPx, Bitmap.Config.ARGB_8888)
+                            bitmap.eraseColor(Color.WHITE)
+                            page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                            if (invertForDarkMode) invertBitmapSmart(bitmap) else bitmap
+                        }
                     }
+                }
+            }.getOrNull() ?: run {
+                val sidecar = File("$localPath.page_$pageIndex.png")
+                if (sidecar.exists()) {
+                    BitmapFactory.decodeFile(sidecar.absolutePath)?.let { bmp ->
+                        if (invertForDarkMode) invertBitmapSmart(bmp) else bmp
+                    }
+                } else {
+                    null
                 }
             } ?: return@withContext null
 
@@ -123,8 +156,11 @@ class PdfDocumentManager @Inject constructor(
                 strokeCap = Paint.Cap.ROUND
                 strokeJoin = Paint.Join.ROUND
             }
-            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                textSize = 22f
+            val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { textSize = 22f }
+            val tableHeaderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+            val tableBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.6f
             }
             val path = Path()
 
@@ -138,16 +174,62 @@ class PdfDocumentManager @Inject constructor(
                 val canvas = pdfPage.canvas
                 canvas.drawColor(page.backgroundColorArgb.toInt())
 
-                // Draw underlying PDF background if linked
+                // 1. Underlying PDF / imported Office document background
                 val pdfSrc = document.pdfSourcePath
                 val pdfIdx = page.pdfPageIndex
                 if (pdfSrc != null && pdfIdx != null) {
                     renderPageBitmap(pdfSrc, pdfIdx, page.width.toInt(), invertForDarkMode = false)?.let { bmp ->
-                        canvas.drawBitmap(bmp, 0f, 0f, null)
+                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, page.width, page.height), null)
                     }
                 }
 
-                // Draw strokes (highlighters below ink)
+                // 2. Embedded images
+                for (img in page.images) {
+                    val file = File(img.localPath)
+                    if (file.exists()) {
+                        BitmapFactory.decodeFile(file.absolutePath)?.let { bmp ->
+                            canvas.drawBitmap(bmp, null, RectF(img.x, img.y, img.x + img.width, img.y + img.height), null)
+                            bmp.recycle()
+                        }
+                    }
+                }
+
+                // 3. Tables (grid + header + cell text)
+                for (table in page.tables) {
+                    val rowH = table.height / table.rows.coerceAtLeast(1)
+                    val colW = table.width / table.cols.coerceAtLeast(1)
+                    if (table.headerEnabled) {
+                        tableHeaderPaint.color = table.headerColorArgb.toInt()
+                        canvas.drawRect(table.x, table.y, table.x + table.width, table.y + rowH, tableHeaderPaint)
+                    }
+                    tableBorderPaint.color = table.borderColorArgb.toInt()
+                    canvas.drawRect(table.x, table.y, table.x + table.width, table.y + table.height, tableBorderPaint)
+                    for (r in 1 until table.rows) {
+                        val y = table.y + r * rowH
+                        canvas.drawLine(table.x, y, table.x + table.width, y, tableBorderPaint)
+                    }
+                    for (c in 1 until table.cols) {
+                        val x = table.x + c * colW
+                        canvas.drawLine(x, table.y, x, table.y + table.height, tableBorderPaint)
+                    }
+                    textPaint.color = 0xFF1B1B1F.toInt()
+                    textPaint.textSize = 18f
+                    for (r in 0 until table.rows) {
+                        for (c in 0 until table.cols) {
+                            val cellText = table.cells.getOrNull(r)?.getOrNull(c).orEmpty()
+                            if (cellText.isNotEmpty()) {
+                                canvas.drawText(
+                                    cellText,
+                                    table.x + c * colW + 10f,
+                                    table.y + r * rowH + rowH * 0.6f,
+                                    textPaint,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 4. Smooth quadratic strokes (highlighters below ink)
                 val sorted = page.strokes.sortedBy { if (it.toolType == ToolType.HIGHLIGHTER) 0 else 1 }
                 for (stroke in sorted) {
                     if (stroke.points.isEmpty()) continue
@@ -156,28 +238,27 @@ class PdfDocumentManager @Inject constructor(
                     strokePaint.strokeWidth = stroke.size
                     path.reset()
                     path.moveTo(stroke.points.first().x, stroke.points.first().y)
-                    for (i in 1 until stroke.points.size) {
-                        path.lineTo(stroke.points[i].x, stroke.points[i].y)
+                    if (stroke.points.size == 2 || stroke.shapeKind != null) {
+                        for (i in 1 until stroke.points.size) path.lineTo(stroke.points[i].x, stroke.points[i].y)
+                    } else {
+                        for (i in 1 until stroke.points.lastIndex) {
+                            val mx = (stroke.points[i].x + stroke.points[i + 1].x) * 0.5f
+                            val my = (stroke.points[i].y + stroke.points[i + 1].y) * 0.5f
+                            path.quadTo(stroke.points[i].x, stroke.points[i].y, mx, my)
+                        }
+                        path.lineTo(stroke.points.last().x, stroke.points.last().y)
                     }
                     canvas.drawPath(path, strokePaint)
                 }
 
-                // Draw text boxes
+                // 5. Floating Text Boxes & Sticky Notes
                 for (box in page.textBoxes) {
                     if (box.backgroundColorArgb != 0L) {
                         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                             color = box.backgroundColorArgb.toInt()
                             style = Paint.Style.FILL
                         }
-                        canvas.drawRoundRect(
-                            box.x,
-                            box.y,
-                            box.x + box.width,
-                            box.y + box.height,
-                            16f,
-                            16f,
-                            bgPaint,
-                        )
+                        canvas.drawRoundRect(box.x, box.y, box.x + box.width, box.y + box.height, 16f, 16f, bgPaint)
                     }
                     textPaint.color = box.textColorArgb.toInt()
                     textPaint.textSize = box.fontSizeSp * 1.4f
@@ -191,9 +272,7 @@ class PdfDocumentManager @Inject constructor(
                 pdfDoc.finishPage(pdfPage)
             }
 
-            FileOutputStream(outFile).use { fos ->
-                pdfDoc.writeTo(fos)
-            }
+            FileOutputStream(outFile).use { fos -> pdfDoc.writeTo(fos) }
         } finally {
             pdfDoc.close()
         }

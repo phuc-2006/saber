@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DeleteForever
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Home
@@ -52,6 +53,8 @@ import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.ViewAgenda
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -113,6 +116,7 @@ fun HomeScreen(
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var showCreateTagDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var renameNoteId by remember { mutableStateOf<String?>(null) }
 
     val currentFolderId = (uiState.section as? HomeSection.FolderSection)?.folderId
 
@@ -120,6 +124,22 @@ fun HomeScreen(
         if (uri != null) {
             val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Imported PDF"
             viewModel.importPdf(uri, name, currentFolderId, onOpenNote)
+        }
+    }
+
+    val docxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val rawName = uri.lastPathSegment?.substringAfterLast('/') ?: "Document.docx"
+            val name = if (rawName.endsWith(".docx", ignoreCase = true)) rawName else "$rawName.docx"
+            viewModel.importOfficeDocument(uri, name, currentFolderId, onOpenNote)
+        }
+    }
+
+    val pptxPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        if (uri != null) {
+            val rawName = uri.lastPathSegment?.substringAfterLast('/') ?: "Presentation.pptx"
+            val name = if (rawName.endsWith(".pptx", ignoreCase = true)) rawName else "$rawName.pptx"
+            viewModel.importOfficeDocument(uri, name, currentFolderId, onOpenNote)
         }
     }
 
@@ -313,6 +333,13 @@ fun HomeScreen(
                                     },
                                 )
                             } else {
+                                if (uiState.selectedNoteIds.size == 1) {
+                                    PillIconButton(
+                                        icon = Icons.Rounded.Edit,
+                                        contentDescription = "Rename Note",
+                                        onClick = { renameNoteId = uiState.selectedNoteIds.first() },
+                                    )
+                                }
                                 PillIconButton(
                                     icon = Icons.Rounded.Delete,
                                     contentDescription = "Move to Trash",
@@ -407,11 +434,59 @@ fun HomeScreen(
     if (showCreateNoteSheet) {
         QuickCreateNoteSheet(
             onDismiss = { showCreateNoteSheet = false },
-            onCreateNote = { title, mode, template, size ->
-                viewModel.createNote(title, currentFolderId, mode, template, size, onOpenNote)
+            onCreateNote = { title, mode, template, size, paperColorArgb, landscape ->
+                viewModel.createNote(title, currentFolderId, mode, template, size, paperColorArgb, landscape, onOpenNote)
             },
             onImportPdfClick = { pdfPicker.launch(arrayOf("application/pdf")) },
+            onImportDocxClick = {
+                docxPicker.launch(
+                    arrayOf(
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        "application/msword",
+                        "*/*",
+                    ),
+                )
+            },
+            onImportPptxClick = {
+                pptxPicker.launch(
+                    arrayOf(
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "application/vnd.ms-powerpoint",
+                        "*/*",
+                    ),
+                )
+            },
             onImportSbn2Click = { sbnPicker.launch(arrayOf("*/*")) },
+        )
+    }
+
+    renameNoteId?.let { targetId ->
+        val existingTitle = uiState.notes.firstOrNull { it.id == targetId }?.title ?: ""
+        var draft by remember(targetId) { mutableStateOf(existingTitle) }
+        AlertDialog(
+            onDismissRequest = { renameNoteId = null },
+            title = { Text("Rename Note") },
+            text = {
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = { draft = it },
+                    label = { Text("Note title") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.renameNote(targetId, draft)
+                        viewModel.clearSelection()
+                        renameNoteId = null
+                    },
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { renameNoteId = null }) { Text("Cancel") }
+            },
         )
     }
 

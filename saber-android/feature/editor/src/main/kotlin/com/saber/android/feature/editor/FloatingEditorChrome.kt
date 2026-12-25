@@ -36,36 +36,44 @@ import androidx.compose.material.icons.automirrored.rounded.RotateLeft
 import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.automirrored.rounded.StickyNote2
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.BorderColor
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.Category
-import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FormatAlignJustify
-import androidx.compose.material.icons.rounded.Gesture
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Height
 import androidx.compose.material.icons.rounded.Highlight
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.IosShare
 import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.LockOpen
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.material.icons.rounded.SaveAlt
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Straighten
+import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.ZoomIn
+import androidx.compose.material.icons.rounded.ZoomOut
+import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,10 +84,13 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -93,10 +104,12 @@ import com.saber.android.core.designsystem.FloatingPillSurface
 import com.saber.android.core.designsystem.PillIconButton
 import com.saber.android.core.designsystem.SaberMotion
 import com.saber.android.core.designsystem.SaberRadius
+import com.saber.android.core.model.CanvasMode
 import com.saber.android.core.model.EraserMode
 import com.saber.android.core.model.LaserMode
 import com.saber.android.core.model.LassoMode
 import com.saber.android.core.model.LineStyle
+import com.saber.android.core.model.PaperColorPreset
 import com.saber.android.core.model.PaperTemplate
 import com.saber.android.core.model.RulerMode
 import com.saber.android.core.model.ShapeKind
@@ -107,7 +120,8 @@ import kotlin.math.PI
 import kotlin.math.sin
 
 /**
- * Top floating capsule bar with Back, Undo/Redo, Multi-Note Tabs, Page Overview, Bookmark, and Export.
+ * Top floating capsule bar with Back, Undo/Redo, Multi-Note Tabs (tap active tab to rename),
+ * Page Overview, Bookmark, Export, and Page Settings.
  */
 @Composable
 fun EditorTopCapsuleBar(
@@ -115,6 +129,7 @@ fun EditorTopCapsuleBar(
     onBack: () -> Unit,
     onSelectTab: (String) -> Unit,
     onCloseTab: (String) -> Unit,
+    onRenameActiveNote: () -> Unit,
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onToggleBookmark: () -> Unit,
@@ -128,7 +143,6 @@ fun EditorTopCapsuleBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Left navigation & undo/redo capsule
         FloatingPillSurface(contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PillIconButton(
@@ -157,7 +171,6 @@ fun EditorTopCapsuleBar(
             }
         }
 
-        // Center Multi-Note Tab Switcher
         LazyRow(
             modifier = Modifier.weight(1f),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -174,7 +187,9 @@ fun EditorTopCapsuleBar(
                     },
                     modifier = Modifier
                         .clip(CircleShape)
-                        .clickable { if (!isCurrent) onSelectTab(tab.noteId) },
+                        .clickable {
+                            if (isCurrent) onRenameActiveNote() else onSelectTab(tab.noteId)
+                        },
                 ) {
                     Row(
                         modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -187,7 +202,7 @@ fun EditorTopCapsuleBar(
                             color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 152.dp),
+                            modifier = Modifier.widthIn(max = 156.dp),
                         )
                         if (uiState.openTabs.size > 1) {
                             Icon(
@@ -205,7 +220,6 @@ fun EditorTopCapsuleBar(
             }
         }
 
-        // Right page overview, bookmark & export capsule
         FloatingPillSurface(contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PillIconButton(
@@ -245,7 +259,9 @@ fun EditorTopCapsuleBar(
 }
 
 /**
- * Notewise-style Floating Pill Toolbox + 1-Tap Quick Control Pill (zero canvas reflow).
+ * Full Notewise-grade Floating Pill Toolbox with dedicated 1-tap buttons for EVERY core & study tool:
+ * Pen, Creative Brush, Highlighter, Eraser, Lasso, Shapes, Text Box, Sticky Note, Table, Image,
+ * Ruler, Study Tape, Insert Space, Zoombox, Laser Pointer, Hand/Pan Mode + Quick Colors & Sizes!
  */
 @Composable
 fun FloatingToolboxPill(
@@ -254,10 +270,12 @@ fun FloatingToolboxPill(
     rulerVisible: Boolean,
     zoomboxVisible: Boolean,
     onSelectTool: (ToolType) -> Unit,
+    onToggleRuler: () -> Unit,
+    onToggleZoombox: () -> Unit,
+    onInsertImageClick: () -> Unit,
     onSelectQuickColor: (Long) -> Unit,
     onSelectQuickSize: (Float) -> Unit,
     onToggleColorPalette: () -> Unit,
-    onToggleStudyTools: () -> Unit,
     onToggleFingerDrawing: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -266,134 +284,240 @@ fun FloatingToolboxPill(
     val isPenSelected = activeTool == ToolType.FOUNTAIN_PEN || activeTool == ToolType.BALLPOINT_PEN || activeTool == ToolType.BRUSH_PEN
     val isCreativeSelected = activeTool == ToolType.PENCIL || activeTool == ToolType.WATERCOLOR || activeTool == ToolType.CALLIGRAPHY
 
-    Row(
+    FloatingPillSurface(
         modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp),
     ) {
-        // Primary Tools Pill
-        FloatingPillSurface(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 5.dp)) {
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                PillIconButton(
-                    icon = Icons.Rounded.Edit,
-                    contentDescription = "Pen",
-                    selected = isPenSelected,
-                    onClick = { onSelectTool(if (isPenSelected) activeTool else ToolType.FOUNTAIN_PEN) },
-                )
-                PillIconButton(
-                    icon = Icons.Rounded.Brush,
-                    contentDescription = "Creative Brush",
-                    selected = isCreativeSelected,
-                    onClick = { onSelectTool(if (isCreativeSelected) activeTool else ToolType.PENCIL) },
-                )
-                PillIconButton(
-                    icon = Icons.Rounded.BorderColor,
-                    contentDescription = "Highlighter",
-                    selected = activeTool == ToolType.HIGHLIGHTER,
-                    onClick = { onSelectTool(ToolType.HIGHLIGHTER) },
-                )
-                PillIconButton(
-                    icon = Icons.Rounded.CleaningServices,
-                    contentDescription = "Eraser",
-                    selected = activeTool == ToolType.ERASER,
-                    onClick = { onSelectTool(ToolType.ERASER) },
-                )
-                PillIconButton(
-                    icon = Icons.Rounded.SelectAll,
-                    contentDescription = "Lasso Select",
-                    selected = activeTool == ToolType.LASSO,
-                    onClick = { onSelectTool(ToolType.LASSO) },
-                )
-                PillIconButton(
-                    icon = Icons.Rounded.Category,
-                    contentDescription = "Shapes",
-                    selected = activeTool == ToolType.SHAPES,
-                    onClick = { onSelectTool(ToolType.SHAPES) },
-                )
-                PillIconButton(
-                    icon = Icons.Rounded.Straighten,
-                    contentDescription = "Study Tools (Ruler, Tape, Zoombox, Space, Text)",
-                    selected = activePopover == EditorPopover.STUDY_TOOLS || rulerVisible || zoomboxVisible ||
-                        activeTool in listOf(ToolType.STUDY_TAPE, ToolType.INSERT_SPACE, ToolType.TEXT_BOX, ToolType.STICKY_NOTE, ToolType.LASER_POINTER),
-                    onClick = onToggleStudyTools,
-                )
-                VerticalDivider(
-                    modifier = Modifier
-                        .height(22.dp)
-                        .padding(horizontal = 4.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                // Quick 1-tap Color Swatches + Palette trigger
-                toolConfig.quickColors.take(4).forEach { argb ->
-                    ColorSwatchDot(
-                        color = Color(argb),
-                        selected = activeColor == argb,
-                        diameter = 18.dp,
-                        onClick = { onSelectQuickColor(argb) },
-                    )
-                }
-                PillIconButton(
-                    icon = Icons.Rounded.Palette,
-                    contentDescription = "All Colors",
-                    selected = activePopover == EditorPopover.COLOR_PALETTE,
-                    onClick = onToggleColorPalette,
-                    size = 34.dp,
-                    iconSize = 18.dp,
-                )
-                VerticalDivider(
-                    modifier = Modifier
-                        .height(22.dp)
-                        .padding(horizontal = 4.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant,
-                )
-                // Quick 1-tap Stroke Width Presets (S / M / L)
-                toolConfig.quickSizes.forEach { presetSize ->
-                    val currentSize = when (activeTool) {
-                        ToolType.HIGHLIGHTER -> toolConfig.highlighterSize / 4f
-                        ToolType.ERASER -> toolConfig.eraserSize / 4f
-                        else -> toolConfig.strokeSize
-                    }
-                    val isSizeSelected = kotlin.math.abs(currentSize - presetSize) < 0.8f
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isSizeSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                            )
-                            .clickable { onSelectQuickSize(presetSize) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size((presetSize * 1.4f + 4f).coerceIn(5f, 16f).dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isSizeSelected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                                ),
-                        )
-                    }
-                }
-                PillIconButton(
-                    icon = Icons.Rounded.TouchApp,
-                    contentDescription = if (toolConfig.fingerDrawingEnabled) "Finger drawing ON" else "Stylus only (finger pans)",
-                    selected = toolConfig.fingerDrawingEnabled,
-                    onClick = onToggleFingerDrawing,
-                    size = 34.dp,
-                    iconSize = 18.dp,
+        Row(
+            modifier = Modifier.horizontalScroll(rememberScrollState()),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            // 1. Drawing & Editing Tools
+            PillIconButton(
+                icon = Icons.Rounded.Edit,
+                contentDescription = "Pen",
+                selected = isPenSelected,
+                onClick = { onSelectTool(if (isPenSelected) activeTool else ToolType.FOUNTAIN_PEN) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.Brush,
+                contentDescription = "Creative Brush",
+                selected = isCreativeSelected,
+                onClick = { onSelectTool(if (isCreativeSelected) activeTool else ToolType.PENCIL) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.BorderColor,
+                contentDescription = "Highlighter",
+                selected = activeTool == ToolType.HIGHLIGHTER,
+                onClick = { onSelectTool(ToolType.HIGHLIGHTER) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.CleaningServices,
+                contentDescription = "Eraser",
+                selected = activeTool == ToolType.ERASER,
+                onClick = { onSelectTool(ToolType.ERASER) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.SelectAll,
+                contentDescription = "Lasso Select",
+                selected = activeTool == ToolType.LASSO,
+                onClick = { onSelectTool(ToolType.LASSO) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.Category,
+                contentDescription = "Shapes",
+                selected = activeTool == ToolType.SHAPES,
+                onClick = { onSelectTool(ToolType.SHAPES) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+
+            VerticalDivider(
+                modifier = Modifier
+                    .height(22.dp)
+                    .padding(horizontal = 3.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+
+            // 2. Content & Object Tools (1-tap direct access like Notewise!)
+            PillIconButton(
+                icon = Icons.Rounded.TextFields,
+                contentDescription = "Text Box",
+                selected = activeTool == ToolType.TEXT_BOX,
+                onClick = { onSelectTool(ToolType.TEXT_BOX) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.AutoMirrored.Rounded.StickyNote2,
+                contentDescription = "Sticky Note",
+                selected = activeTool == ToolType.STICKY_NOTE,
+                onClick = { onSelectTool(ToolType.STICKY_NOTE) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.TableChart,
+                contentDescription = "Table",
+                selected = activeTool == ToolType.TABLE || activePopover == EditorPopover.TABLE_SETTINGS,
+                onClick = { onSelectTool(ToolType.TABLE) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.Image,
+                contentDescription = "Insert Image",
+                selected = activeTool == ToolType.IMAGE,
+                onClick = onInsertImageClick,
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+
+            VerticalDivider(
+                modifier = Modifier
+                    .height(22.dp)
+                    .padding(horizontal = 3.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+
+            // 3. Study & Precision Tools (all directly visible on toolbar!)
+            PillIconButton(
+                icon = Icons.Rounded.Straighten,
+                contentDescription = "Ruler",
+                selected = rulerVisible,
+                onClick = onToggleRuler,
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.AutoFixHigh,
+                contentDescription = "Study Tape",
+                selected = activeTool == ToolType.STUDY_TAPE,
+                onClick = { onSelectTool(ToolType.STUDY_TAPE) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.Height,
+                contentDescription = "Insert Space",
+                selected = activeTool == ToolType.INSERT_SPACE,
+                onClick = { onSelectTool(ToolType.INSERT_SPACE) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.ZoomIn,
+                contentDescription = "Zoombox",
+                selected = zoomboxVisible,
+                onClick = onToggleZoombox,
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.Highlight,
+                contentDescription = "Laser Pointer",
+                selected = activeTool == ToolType.LASER_POINTER,
+                onClick = { onSelectTool(ToolType.LASER_POINTER) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+            PillIconButton(
+                icon = Icons.Rounded.PanTool,
+                contentDescription = "Hand / Scroll Mode",
+                selected = activeTool == ToolType.HAND_PAN,
+                onClick = { onSelectTool(ToolType.HAND_PAN) },
+                size = 34.dp,
+                iconSize = 18.dp,
+            )
+
+            VerticalDivider(
+                modifier = Modifier
+                    .height(22.dp)
+                    .padding(horizontal = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+
+            // 4. Quick 1-Tap Color Swatches + Palette
+            toolConfig.quickColors.take(5).forEach { argb ->
+                ColorSwatchDot(
+                    color = Color(argb),
+                    selected = activeColor == argb,
+                    diameter = 18.dp,
+                    onClick = { onSelectQuickColor(argb) },
                 )
             }
+            PillIconButton(
+                icon = Icons.Rounded.Palette,
+                contentDescription = "All Colors",
+                selected = activePopover == EditorPopover.COLOR_PALETTE,
+                onClick = onToggleColorPalette,
+                size = 32.dp,
+                iconSize = 18.dp,
+            )
+
+            VerticalDivider(
+                modifier = Modifier
+                    .height(22.dp)
+                    .padding(horizontal = 4.dp),
+                color = MaterialTheme.colorScheme.outlineVariant,
+            )
+
+            // 5. Quick 1-Tap Stroke Width Presets (S / M / L)
+            toolConfig.quickSizes.forEach { presetSize ->
+                val currentSize = when (activeTool) {
+                    ToolType.HIGHLIGHTER -> toolConfig.highlighterSize / 4f
+                    ToolType.ERASER -> toolConfig.eraserSize / 4f
+                    else -> toolConfig.strokeSize
+                }
+                val isSizeSelected = kotlin.math.abs(currentSize - presetSize) < 0.8f
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (isSizeSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                        )
+                        .clickable { onSelectQuickSize(presetSize) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size((presetSize * 1.4f + 4f).coerceIn(5f, 15f).dp)
+                            .clip(CircleShape)
+                            .background(
+                                if (isSizeSelected) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                    )
+                }
+            }
+
+            // 6. Finger Drawing vs Stylus-Only Pan Toggle
+            PillIconButton(
+                icon = Icons.Rounded.TouchApp,
+                contentDescription = if (toolConfig.fingerDrawingEnabled) "Finger drawing ON" else "Stylus only (finger scrolls)",
+                selected = toolConfig.fingerDrawingEnabled,
+                onClick = onToggleFingerDrawing,
+                size = 32.dp,
+                iconSize = 18.dp,
+            )
         }
     }
 }
 
 /**
- * Anchored Zero-Reflow Tool Popover with Live Stroke Preview & full Notewise-grade controls.
+ * Anchored Zero-Reflow Tool Popover with Live Stroke Preview & full Notewise-grade settings.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -406,7 +530,14 @@ fun EditorAnchoredPopover(
     onToggleRuler: (RulerMode?) -> Unit,
     onToggleZoombox: () -> Unit,
     onToggleAllTapes: () -> Unit,
-    onSetTemplate: (PaperTemplate) -> Unit,
+    onUpdatePendingTable: (rows: Int?, cols: Int?, header: Boolean?) -> Unit,
+    onInsertTableNow: () -> Unit,
+    onPasteClipboard: () -> Unit,
+    onSetTemplate: (PaperTemplate, Boolean) -> Unit,
+    onSetPaperColor: (Long, Boolean) -> Unit,
+    onSetLineSpacing: (Float, Boolean) -> Unit,
+    onToggleOrientation: () -> Unit,
+    onSetCanvasMode: (CanvasMode) -> Unit,
     onSetDock: (ToolboxDockPosition) -> Unit,
     onToggleDarkInvert: () -> Unit,
     onExportPdf: () -> Unit,
@@ -414,9 +545,11 @@ fun EditorAnchoredPopover(
     modifier: Modifier = Modifier,
 ) {
     val cfg = uiState.toolConfig
+    var applyPaperToAllPages by remember { mutableStateOf(false) }
+
     AnchoredPopoverContainer(
         visible = uiState.activePopover != EditorPopover.NONE,
-        modifier = modifier.widthIn(min = 300.dp, max = 380.dp),
+        modifier = modifier.widthIn(min = 300.dp, max = 390.dp),
     ) {
         Column(
             modifier = Modifier
@@ -426,7 +559,7 @@ fun EditorAnchoredPopover(
         ) {
             when (uiState.activePopover) {
                 EditorPopover.PEN_SETTINGS -> {
-                    PopoverHeader("Pen & Smart Gestures", onDismiss)
+                    PopoverHeader("Pen & Handwriting Optimizer", onDismiss)
                     LiveStrokePreview(
                         color = Color(cfg.colorArgb),
                         strokeWidth = cfg.strokeSize,
@@ -449,11 +582,18 @@ fun EditorAnchoredPopover(
                         onChange = { v -> onUpdateConfig { it.copy(strokeSize = v) } },
                     )
                     LabeledSlider(
-                        label = "Stabilization (One-Euro)",
+                        label = "Live Stabilization (One-Euro)",
                         valueText = "${(cfg.stabilization * 100).toInt()}%",
                         value = cfg.stabilization,
                         range = 0f..1f,
                         onChange = { v -> onUpdateConfig { it.copy(stabilization = v) } },
+                    )
+                    LabeledSlider(
+                        label = "Post-Stroke Smoothing",
+                        valueText = "${(cfg.postStrokeSmoothing * 100).toInt()}%",
+                        value = cfg.postStrokeSmoothing,
+                        range = 0f..1f,
+                        onChange = { v -> onUpdateConfig { it.copy(postStrokeSmoothing = v) } },
                     )
                     Text("Line Style", style = MaterialTheme.typography.labelMedium)
                     Row(
@@ -468,7 +608,7 @@ fun EditorAnchoredPopover(
                             )
                         }
                     }
-                    PopoverSwitchRow("Pressure Sensitivity", cfg.pressureEnabled) { v ->
+                    PopoverSwitchRow("Pressure & Velocity Taper", cfg.pressureEnabled) { v ->
                         onUpdateConfig { it.copy(pressureEnabled = v) }
                     }
                     PopoverSwitchRow("Hold-to-Draw Shapes", cfg.holdToDrawEnabled) { v ->
@@ -503,11 +643,11 @@ fun EditorAnchoredPopover(
                         onChange = { v -> onUpdateConfig { it.copy(strokeSize = v) } },
                     )
                     LabeledSlider(
-                        label = "Stabilization",
-                        valueText = "${(cfg.stabilization * 100).toInt()}%",
-                        value = cfg.stabilization,
+                        label = "Post-Stroke Smoothing",
+                        valueText = "${(cfg.postStrokeSmoothing * 100).toInt()}%",
+                        value = cfg.postStrokeSmoothing,
                         range = 0f..1f,
-                        onChange = { v -> onUpdateConfig { it.copy(stabilization = v) } },
+                        onChange = { v -> onUpdateConfig { it.copy(postStrokeSmoothing = v) } },
                     )
                 }
 
@@ -562,7 +702,7 @@ fun EditorAnchoredPopover(
                     PopoverSwitchRow("Erase Ink Strokes", cfg.eraserFilter.eraseInk) { v ->
                         onUpdateConfig { it.copy(eraserFilter = it.eraserFilter.copy(eraseInk = v)) }
                     }
-                    PopoverSwitchRow("Erase Highlighter Only/Too", cfg.eraserFilter.eraseHighlighter) { v ->
+                    PopoverSwitchRow("Erase Highlighter", cfg.eraserFilter.eraseHighlighter) { v ->
                         onUpdateConfig { it.copy(eraserFilter = it.eraserFilter.copy(eraseHighlighter = v)) }
                     }
                     PopoverSwitchRow("Erase Shapes", cfg.eraserFilter.eraseShapes) { v ->
@@ -582,6 +722,17 @@ fun EditorAnchoredPopover(
                                 onClick = { onUpdateConfig { it.copy(lassoMode = mode) } },
                                 label = { Text(mode.displayName) },
                             )
+                        }
+                    }
+                    Text(
+                        text = "Tip: Tap or lasso any locked stroke to reveal Unlock. Drag corners to resize or top handle to rotate.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (uiState.hasClipboardStrokes) {
+                        StudyToolActionRow(Icons.Rounded.ContentPaste, "Paste Copied Strokes onto Current Page") {
+                            onDismiss()
+                            onPasteClipboard()
                         }
                     }
                 }
@@ -606,9 +757,54 @@ fun EditorAnchoredPopover(
                     )
                 }
 
+                EditorPopover.TABLE_SETTINGS -> {
+                    PopoverHeader("Insert Table", onDismiss)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Rows", style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PillIconButton(Icons.Rounded.Remove, "Fewer rows", { onUpdatePendingTable(uiState.pendingTableRows - 1, null, null) }, size = 28.dp, iconSize = 16.dp)
+                            Text("${uiState.pendingTableRows}", style = MaterialTheme.typography.titleMedium)
+                            PillIconButton(Icons.Rounded.Add, "More rows", { onUpdatePendingTable(uiState.pendingTableRows + 1, null, null) }, size = 28.dp, iconSize = 16.dp)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("Columns", style = MaterialTheme.typography.bodyMedium)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            PillIconButton(Icons.Rounded.Remove, "Fewer cols", { onUpdatePendingTable(null, uiState.pendingTableCols - 1, null) }, size = 28.dp, iconSize = 16.dp)
+                            Text("${uiState.pendingTableCols}", style = MaterialTheme.typography.titleMedium)
+                            PillIconButton(Icons.Rounded.Add, "More cols", { onUpdatePendingTable(null, uiState.pendingTableCols + 1, null) }, size = 28.dp, iconSize = 16.dp)
+                        }
+                    }
+                    PopoverSwitchRow("Highlight Header Row", uiState.pendingTableHeader) { v ->
+                        onUpdatePendingTable(null, null, v)
+                    }
+                    Button(
+                        onClick = onInsertTableNow,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = CircleShape,
+                    ) {
+                        Icon(Icons.Rounded.TableChart, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Insert ${uiState.pendingTableRows}×${uiState.pendingTableCols} Table")
+                    }
+                    Text(
+                        text = "Or tap anywhere on the page while Table tool is active.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
                 EditorPopover.STUDY_TOOLS -> {
-                    PopoverHeader("Study & Canvas Tools", onDismiss)
-                    Text("Interactive Ruler", style = MaterialTheme.typography.labelMedium)
+                    PopoverHeader("Study & Precision Tools", onDismiss)
+                    Text("Interactive Ruler Style", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         RulerMode.entries.forEach { mode ->
                             FilterChip(
@@ -619,25 +815,13 @@ fun EditorAnchoredPopover(
                         }
                     }
                     HorizontalDivider()
-                    StudyToolActionRow(Icons.Rounded.AutoFixHigh, "Study Tape (Cover & Reveal)") {
-                        onSelectTool(ToolType.STUDY_TAPE)
-                    }
                     StudyToolActionRow(
                         if (uiState.allTapesRevealed) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                         if (uiState.allTapesRevealed) "Hide All Study Tapes" else "Reveal All Study Tapes",
                         onToggleAllTapes,
                     )
                     StudyToolActionRow(Icons.Rounded.ZoomIn, if (uiState.zoomboxVisible) "Close Zoombox" else "Open Zoombox Magnifier", onToggleZoombox)
-                    StudyToolActionRow(Icons.Rounded.Height, "Insert Vertical Space") {
-                        onSelectTool(ToolType.INSERT_SPACE)
-                    }
-                    StudyToolActionRow(Icons.Rounded.TextFields, "Add Floating Text Box") {
-                        onSelectTool(ToolType.TEXT_BOX)
-                    }
-                    StudyToolActionRow(Icons.AutoMirrored.Rounded.StickyNote2, "Add Pastel Sticky Note") {
-                        onSelectTool(ToolType.STICKY_NOTE)
-                    }
-                    StudyToolActionRow(Icons.Rounded.Highlight, "Laser Pointer (${cfg.laserMode.displayName})") {
+                    StudyToolActionRow(Icons.Rounded.Highlight, "Laser Mode: ${cfg.laserMode.displayName} (tap to toggle)") {
                         onUpdateConfig {
                             it.copy(
                                 activeTool = ToolType.LASER_POINTER,
@@ -674,7 +858,21 @@ fun EditorAnchoredPopover(
                 }
 
                 EditorPopover.PAGE_SETTINGS -> {
-                    PopoverHeader("Page & Workspace", onDismiss)
+                    PopoverHeader("Paper & Workspace", onDismiss)
+                    Text("Scroll Direction", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            CanvasMode.PAGED_VERTICAL to "Vertical",
+                            CanvasMode.PAGED_HORIZONTAL to "Horizontal",
+                            CanvasMode.INFINITE to "Infinite",
+                        ).forEach { (mode, label) ->
+                            FilterChip(
+                                selected = uiState.document.canvasMode == mode,
+                                onClick = { onSetCanvasMode(mode) },
+                                label = { Text(label) },
+                            )
+                        }
+                    }
                     PopoverSwitchRow("Dark Mode Auto-Invert", uiState.document.darkModeAutoInvert) {
                         onToggleDarkInvert()
                     }
@@ -688,12 +886,47 @@ fun EditorAnchoredPopover(
                             )
                         }
                     }
-                    Text("Paper Template", style = MaterialTheme.typography.labelMedium)
+                    HorizontalDivider()
+                    PopoverSwitchRow("Apply Paper Changes to All Pages", applyPaperToAllPages) {
+                        applyPaperToAllPages = it
+                    }
+                    Text("Paper Color", style = MaterialTheme.typography.labelMedium)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        PaperColorPreset.entries.forEach { preset ->
+                            ColorSwatchDot(
+                                color = Color(preset.argb),
+                                selected = uiState.currentPage.backgroundColorArgb == preset.argb,
+                                diameter = 26.dp,
+                                onClick = { onSetPaperColor(preset.argb, applyPaperToAllPages) },
+                            )
+                        }
+                    }
+                    Text("Line Spacing & Orientation", style = MaterialTheme.typography.labelMedium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(28f to "Narrow", 40f to "Medium", 54f to "Wide").forEach { (sp, label) ->
+                            FilterChip(
+                                selected = kotlin.math.abs(uiState.currentPage.lineSpacing - sp) < 4f,
+                                onClick = { onSetLineSpacing(sp, applyPaperToAllPages) },
+                                label = { Text(label) },
+                            )
+                        }
+                        PillIconButton(
+                            icon = Icons.Rounded.ScreenRotation,
+                            contentDescription = "Rotate Page Portrait/Landscape",
+                            onClick = onToggleOrientation,
+                            size = 34.dp,
+                            iconSize = 18.dp,
+                        )
+                    }
+                    Text("Paper Template (16)", style = MaterialTheme.typography.labelMedium)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         PaperTemplate.entries.forEach { template ->
                             FilterChip(
                                 selected = uiState.currentPage.paperTemplate == template,
-                                onClick = { onSetTemplate(template) },
+                                onClick = { onSetTemplate(template, applyPaperToAllPages) },
                                 label = { Text(template.displayName) },
                             )
                         }
@@ -702,7 +935,7 @@ fun EditorAnchoredPopover(
 
                 EditorPopover.EXPORT_MENU -> {
                     PopoverHeader("Export & Compatibility", onDismiss)
-                    StudyToolActionRow(Icons.Rounded.PictureAsPdf, "Export as PDF") {
+                    StudyToolActionRow(Icons.Rounded.PictureAsPdf, "Export as Vector PDF") {
                         onDismiss()
                         onExportPdf()
                     }
@@ -719,15 +952,20 @@ fun EditorAnchoredPopover(
 }
 
 /**
- * Floating contextual action bar displayed whenever strokes are selected with Lasso.
+ * Floating contextual action bar displayed whenever strokes are selected with Lasso —
+ * with dedicated 1-tap Unlock mode for locked items, scale +/-, rotate, copy, duplicate, straighten & delete!
  */
 @Composable
 fun FloatingSelectionPill(
     selectedCount: Int,
+    isLocked: Boolean,
     onRecolor: (Long) -> Unit,
     onStraighten: () -> Unit,
+    onScaleDown: () -> Unit,
+    onScaleUp: () -> Unit,
     onRotateLeft: () -> Unit,
     onRotateRight: () -> Unit,
+    onCopy: () -> Unit,
     onDuplicate: () -> Unit,
     onToggleLock: () -> Unit,
     onDelete: () -> Unit,
@@ -746,27 +984,56 @@ fun FloatingSelectionPill(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = "$selectedCount",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 6.dp),
-                )
-                listOf(0xFF1B1B1FL, 0xFF358DF1L, 0xFFE53838L, 0xFF2FA84FL).forEach { argb ->
-                    ColorSwatchDot(
-                        color = Color(argb),
-                        selected = false,
-                        diameter = 16.dp,
-                        onClick = { onRecolor(argb) },
+                if (isLocked) {
+                    Text(
+                        text = "$selectedCount locked",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = Color(0xFFFF9200),
+                        modifier = Modifier.padding(horizontal = 6.dp),
                     )
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .clickable(onClick = onToggleLock),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(Icons.Rounded.LockOpen, "Unlock", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                            Text("Unlock", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    PillIconButton(Icons.Rounded.ContentCopy, "Copy", onCopy, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.Rounded.Close, "Done", onClear, size = 32.dp, iconSize = 17.dp)
+                } else {
+                    Text(
+                        text = "$selectedCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                    )
+                    listOf(0xFF1B1B1FL, 0xFF358DF1L, 0xFFE53838L, 0xFF2FA84FL).forEach { argb ->
+                        ColorSwatchDot(
+                            color = Color(argb),
+                            selected = false,
+                            diameter = 16.dp,
+                            onClick = { onRecolor(argb) },
+                        )
+                    }
+                    PillIconButton(Icons.Rounded.FormatAlignJustify, "Straighten Handwriting", onStraighten, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.Rounded.ZoomOut, "Scale Smaller", onScaleDown, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.Rounded.ZoomIn, "Scale Larger", onScaleUp, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.AutoMirrored.Rounded.RotateLeft, "Rotate -15°", onRotateLeft, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.AutoMirrored.Rounded.RotateRight, "Rotate +15°", onRotateRight, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.Rounded.ContentCopy, "Copy / Duplicate", onDuplicate, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.Rounded.Lock, "Lock Selection", onToggleLock, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.Rounded.Delete, "Delete", onDelete, tint = MaterialTheme.colorScheme.error, size = 32.dp, iconSize = 17.dp)
+                    PillIconButton(Icons.Rounded.Close, "Done", onClear, size = 32.dp, iconSize = 17.dp)
                 }
-                PillIconButton(Icons.Rounded.FormatAlignJustify, "Straighten Handwriting", onStraighten, size = 34.dp, iconSize = 18.dp)
-                PillIconButton(Icons.AutoMirrored.Rounded.RotateLeft, "Rotate -15°", onRotateLeft, size = 34.dp, iconSize = 18.dp)
-                PillIconButton(Icons.AutoMirrored.Rounded.RotateRight, "Rotate +15°", onRotateRight, size = 34.dp, iconSize = 18.dp)
-                PillIconButton(Icons.Rounded.ContentCopy, "Duplicate", onDuplicate, size = 34.dp, iconSize = 18.dp)
-                PillIconButton(Icons.Rounded.Lock, "Lock/Unlock", onToggleLock, size = 34.dp, iconSize = 18.dp)
-                PillIconButton(Icons.Rounded.Delete, "Delete", onDelete, tint = MaterialTheme.colorScheme.error, size = 34.dp, iconSize = 18.dp)
-                PillIconButton(Icons.Rounded.Close, "Done", onClear, size = 34.dp, iconSize = 18.dp)
             }
         }
     }

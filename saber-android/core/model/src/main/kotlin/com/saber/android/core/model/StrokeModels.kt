@@ -19,10 +19,13 @@ enum class ToolType(val displayName: String) {
     LASER_POINTER("Laser"),
     TEXT_BOX("Text Box"),
     STICKY_NOTE("Sticky Note"),
+    TABLE("Table"),
+    IMAGE("Image"),
     STUDY_TAPE("Study Tape"),
     INSERT_SPACE("Insert Space"),
     RULER("Ruler"),
     ZOOMBOX("Zoombox"),
+    HAND_PAN("Hand / Pan"),
 }
 
 @Serializable
@@ -215,20 +218,106 @@ data class FloatingTextBox(
 }
 
 @Serializable
+data class NoteTable(
+    val id: String,
+    val pageIndex: Int,
+    val x: Float,
+    val y: Float,
+    val width: Float = 560f,
+    val height: Float = 240f,
+    val rows: Int = 3,
+    val cols: Int = 3,
+    val cells: List<List<String>> = List(3) { List(3) { "" } },
+    val headerEnabled: Boolean = true,
+    val headerColorArgb: Long = 0xFFE6F0FD,
+    val borderColorArgb: Long = 0xFF8FA8C8,
+    val isLocked: Boolean = false,
+) {
+    val bounds: RectBounds get() = RectBounds(x, y, x + width, y + height)
+
+    fun withCell(row: Int, col: Int, value: String): NoteTable {
+        if (row !in cells.indices || col !in 0 until cols) return this
+        val nextCells = cells.mapIndexed { r, rowList ->
+            if (r == row) rowList.mapIndexed { c, old -> if (c == col) value else old } else rowList
+        }
+        return copy(cells = nextCells)
+    }
+
+    fun addRow(): NoteTable {
+        val nextRows = (rows + 1).coerceAtMost(12)
+        if (nextRows == rows) return this
+        val rowHeight = height / rows.coerceAtLeast(1)
+        return copy(
+            rows = nextRows,
+            height = height + rowHeight,
+            cells = cells + listOf(List(cols) { "" }),
+        )
+    }
+
+    fun removeRow(): NoteTable {
+        if (rows <= 1) return this
+        val rowHeight = height / rows
+        return copy(
+            rows = rows - 1,
+            height = (height - rowHeight).coerceAtLeast(72f),
+            cells = cells.dropLast(1),
+        )
+    }
+
+    fun addColumn(): NoteTable {
+        val nextCols = (cols + 1).coerceAtMost(8)
+        if (nextCols == cols) return this
+        val colWidth = width / cols.coerceAtLeast(1)
+        return copy(
+            cols = nextCols,
+            width = (width + colWidth).coerceAtMost(940f),
+            cells = cells.map { it + "" },
+        )
+    }
+
+    fun removeColumn(): NoteTable {
+        if (cols <= 1) return this
+        val colWidth = width / cols
+        return copy(
+            cols = cols - 1,
+            width = (width - colWidth).coerceAtLeast(140f),
+            cells = cells.map { it.dropLast(1) },
+        )
+    }
+}
+
+@Serializable
+data class PageImageItem(
+    val id: String,
+    val pageIndex: Int,
+    val localPath: String,
+    val x: Float,
+    val y: Float,
+    val width: Float = 360f,
+    val height: Float = 270f,
+    val rotationDegrees: Float = 0f,
+    val isLocked: Boolean = false,
+) {
+    val bounds: RectBounds get() = RectBounds(x, y, x + width, y + height)
+}
+
+@Serializable
 data class NotePage(
     val index: Int,
     val width: Float = PaperSize.A4.widthPt,
     val height: Float = PaperSize.A4.heightPt,
     val paperTemplate: PaperTemplate = PaperTemplate.RULED,
-    val backgroundColorArgb: Long = 0xFFFCFCFC,
+    val backgroundColorArgb: Long = 0xFFFFFFFF,
     val lineSpacing: Float = 40f,
-    val lineThickness: Float = 1.5f,
+    val lineThickness: Float = 1.0f,
     val pdfPageIndex: Int? = null,
     val isBookmarked: Boolean = false,
     val bookmarkLabel: String? = null,
     val strokes: List<InkStroke> = emptyList(),
     val studyTapes: List<StudyTapeItem> = emptyList(),
     val textBoxes: List<FloatingTextBox> = emptyList(),
+    val tables: List<NoteTable> = emptyList(),
+    val images: List<PageImageItem> = emptyList(),
 )
 
 @Serializable
@@ -254,6 +343,7 @@ data class ToolConfiguration(
     val lineStyle: LineStyle = LineStyle.SOLID,
     val pressureEnabled: Boolean = true,
     val stabilization: Float = 0.35f,
+    val postStrokeSmoothing: Float = 0.65f,
     val holdToDrawEnabled: Boolean = true,
     val scribbleToEraseEnabled: Boolean = true,
     val eraserMode: EraserMode = EraserMode.STROKE,

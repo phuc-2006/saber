@@ -118,11 +118,12 @@ class NoteDocumentStore @Inject constructor(
         val stepY = (firstPage.lineSpacing * scaleY).coerceAtLeast(10f)
         when (firstPage.paperTemplate) {
             PaperTemplate.BLANK -> Unit
-            PaperTemplate.RULED -> {
-                var y = stepY * 2f
+            PaperTemplate.RULED, PaperTemplate.NARROW_RULED -> {
+                val rStep = if (firstPage.paperTemplate == PaperTemplate.NARROW_RULED) (stepY * 0.72f).coerceAtLeast(8f) else stepY
+                var y = rStep * 2f
                 while (y < thumbHeight) {
-                    canvas.drawLine(0f, y, thumbWidth.toFloat(), y, guidePaint)
-                    y += stepY
+                    canvas.drawLine(14f, y, thumbWidth - 14f, y, guidePaint)
+                    y += rStep
                 }
             }
             PaperTemplate.COLLEGE_LTR, PaperTemplate.COLLEGE_RTL -> {
@@ -147,6 +148,26 @@ class NoteDocumentStore @Inject constructor(
                 while (y < summaryY) {
                     canvas.drawLine(sx, y, ex, y, guidePaint)
                     y += stepY
+                }
+            }
+            PaperTemplate.CHECKLIST -> {
+                var y = stepY * 2f
+                while (y < thumbHeight - 12f) {
+                    canvas.drawRect(16f, y - 6f, 22f, y, guidePaint)
+                    canvas.drawLine(28f, y, thumbWidth - 14f, y, guidePaint)
+                    y += stepY
+                }
+            }
+            PaperTemplate.WEEKLY_PLANNER -> {
+                val gap = 8f
+                val cw = (thumbWidth - 28f - gap) / 2f
+                val ch = (thumbHeight - 40f - gap * 3f) / 4f
+                for (r in 0..3) {
+                    for (c in 0..1) {
+                        val lx = 14f + c * (cw + gap)
+                        val ty = 24f + r * (ch + gap)
+                        canvas.drawRect(lx, ty, lx + cw, ty + ch, guidePaint)
+                    }
                 }
             }
             PaperTemplate.GRID, PaperTemplate.ENGINEERING_GRID -> {
@@ -227,6 +248,15 @@ class NoteDocumentStore @Inject constructor(
                     top += lineGap * (lineCount - 1) + 28f
                 }
             }
+        }
+
+        // Tables preview
+        for (table in firstPage.tables) {
+            val l = table.x * scaleX
+            val t = table.y * scaleY
+            val r = (table.x + table.width) * scaleX
+            val b = (table.y + table.height) * scaleY
+            canvas.drawRect(l, t, r, b, guidePaint)
         }
 
         // Strokes preview

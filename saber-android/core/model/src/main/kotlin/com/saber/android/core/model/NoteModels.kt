@@ -33,17 +33,36 @@ enum class PaperSize(val widthPt: Float, val heightPt: Float, val displayName: S
 enum class PaperTemplate(val displayName: String) {
     BLANK("Blank"),
     RULED("Ruled"),
+    NARROW_RULED("Narrow Ruled"),
     COLLEGE_LTR("College (LTR)"),
     COLLEGE_RTL("College (RTL)"),
-    GRID("Grid"),
-    ENGINEERING_GRID("Engineering Grid"),
-    HEXAGONAL_GRID("Hexagonal Grid"),
-    ISOMETRIC_GRID("Isometric Grid"),
+    GRID("Grid 5mm"),
+    ENGINEERING_GRID("Engineering"),
     DOT("Dot Grid"),
-    CORNELL_A("Cornell Notes A"),
-    CORNELL_B("Cornell Notes B"),
+    HEXAGONAL_GRID("Hexagonal"),
+    ISOMETRIC_GRID("Isometric"),
+    CORNELL_A("Cornell Notes"),
+    CORNELL_B("Cornell (RTL)"),
+    CHECKLIST("Checklist"),
+    WEEKLY_PLANNER("Weekly Planner"),
     MUSIC_SCORE("Music Score"),
     GUITAR_TABLATURE("Guitar Tab"),
+}
+
+@Serializable
+enum class PaperColorPreset(val displayName: String, val argb: Long) {
+    WHITE("Pure White", 0xFFFFFFFF),
+    CREAM("Warm Cream", 0xFFFAF6EE),
+    LEGAL_YELLOW("Legal Yellow", 0xFFFFF8DC),
+    SOFT_GRAY("Cool Mist", 0xFFF4F6FA),
+    DARK_SLATE("Dark Slate", 0xFF1C2027),
+    OLED_BLACK("OLED Black", 0xFF0A0B0E),
+}
+
+@Serializable
+enum class PaperOrientation(val displayName: String) {
+    PORTRAIT("Portrait"),
+    LANDSCAPE("Landscape"),
 }
 
 @Serializable

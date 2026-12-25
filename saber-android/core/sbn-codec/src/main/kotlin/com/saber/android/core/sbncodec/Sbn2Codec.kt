@@ -316,8 +316,9 @@ object Sbn2Codec {
     private fun encodePattern(template: PaperTemplate): String = when (template) {
         PaperTemplate.COLLEGE_LTR -> "college"
         PaperTemplate.COLLEGE_RTL -> "college-rtl"
-        PaperTemplate.RULED -> "lined"
-        PaperTemplate.GRID, PaperTemplate.ENGINEERING_GRID, PaperTemplate.HEXAGONAL_GRID, PaperTemplate.ISOMETRIC_GRID -> "grid"
+        PaperTemplate.RULED, PaperTemplate.NARROW_RULED, PaperTemplate.CHECKLIST -> "lined"
+        PaperTemplate.GRID, PaperTemplate.ENGINEERING_GRID, PaperTemplate.HEXAGONAL_GRID,
+        PaperTemplate.ISOMETRIC_GRID, PaperTemplate.WEEKLY_PLANNER -> "grid"
         PaperTemplate.DOT -> "dots"
         PaperTemplate.MUSIC_SCORE -> "staffs"
         PaperTemplate.GUITAR_TABLATURE -> "tablature"
