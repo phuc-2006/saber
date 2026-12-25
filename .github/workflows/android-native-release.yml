@@ -1,0 +1,77 @@
+name: Build & Release Saber Native Android
+
+on:
+  push:
+    tags:
+      - 'v2.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v2.0.0-alpha01)'
+        required: true
+        default: 'v2.0.0-alpha01'
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Install Android SDK Platform 36
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+
+      - name: Build Debug APK & Run Verification Tests
+        working-directory: saber-android
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:assembleDebug :core:sbn-codec:test testDebugUnitTest --no-daemon --console=plain
+
+      - name: Prepare Release APK Artifact
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          cp saber-android/app/build/outputs/apk/debug/app-debug.apk "Saber-Native-Android-${TAG}-debug.apk"
+
+      - name: Upload APK as Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Saber-Native-Android-${{ env.RELEASE_TAG }}-debug
+          path: Saber-Native-Android-${{ env.RELEASE_TAG }}-debug.apk
+
+      - name: Publish GitHub Pre-Release with APK
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK_FILE="Saber-Native-Android-${RELEASE_TAG}-debug.apk"
+          NOTES="## Saber 100% Native Android — ${RELEASE_TAG} (Core Package Preview)
+
+          Bản dựng **100% Native Android (Kotlin + Jetpack Compose Material 3 + Jetpack Ink 1.0)** không sử dụng Flutter.
+
+          - **Cài đặt (Android 10+ / API 29+)**: Tải file \`${APK_FILE}\` bên dưới (Package ID \`com.saber.android.native\`, cài song song không ghi đè bản Saber Flutter cũ).
+          - **Tính năng Core**: Giao diện Adaptive Light / Dark / True OLED Dark, Floating Pill & Multi-Note Tabs, Engine bút ~4ms Jetpack Ink 1.0 + One-Euro + AGSL Pencil/Watercolor + Highlighter không chồng đậm, 13 mẫu giấy vector + Dark Auto-Invert, Hold-to-Draw, Scribble-to-Erase, Smart Eraser (Stroke & Pixel-Split), Lasso + làm thẳng chữ, Thước tương tác, Study Tape, Zoombox, Insert Space, Sticky Notes, tương thích `.sbn2` v19 & PDF.
+          - **PR chi tiết**: https://github.com/phuc-2006/saber/pull/2"
+
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${APK_FILE}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${APK_FILE}" \
+              --prerelease \
+              --title "Saber Native Android ${RELEASE_TAG} (Core Package)" \
+              --notes "${NOTES}"
+          fi
