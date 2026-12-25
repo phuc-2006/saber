@@ -1,15 +1,8 @@
 name: Build for Linux
 
 on:
-  # Enable manual run
+  # Enable manual run (auto tag/branch triggers disabled for Native Android v2.* releases)
   workflow_dispatch:
-  push:
-    tags:
-      - "**"
-    branches:
-      - "**"
-    paths:
-      - .github/workflows/linux.yml
 
 jobs:
   build-linux:

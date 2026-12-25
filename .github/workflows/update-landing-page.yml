@@ -1,15 +1,8 @@
 name: Update saber_landing page
 
 on:
-  # Enable manual run
+  # Enable manual run (auto tag/branch triggers disabled for Native Android v2.* releases)
   workflow_dispatch:
-  push:
-    tags:
-      - "**"
-    branches:
-      - "**"
-    paths:
-      - .github/workflows/update-landing-page.yml
 
 jobs:
   dispatch:
