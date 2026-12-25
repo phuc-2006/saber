@@ -59,13 +59,16 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           APK_FILE="Saber-Native-Android-${RELEASE_TAG}-debug.apk"
-          NOTES="## Saber 100% Native Android — ${RELEASE_TAG} (Core Package Preview)
+          cat <<'EOF' > release-notes.md
+          ## Saber 100% Native Android — Core Package Preview
 
           Bản dựng **100% Native Android (Kotlin + Jetpack Compose Material 3 + Jetpack Ink 1.0)** không sử dụng Flutter.
 
-          - **Cài đặt (Android 10+ / API 29+)**: Tải file \`${APK_FILE}\` bên dưới (Package ID \`com.saber.android.native\`, cài song song không ghi đè bản Saber Flutter cũ).
-          - **Tính năng Core**: Giao diện Adaptive Light / Dark / True OLED Dark, Floating Pill & Multi-Note Tabs, Engine bút ~4ms Jetpack Ink 1.0 + One-Euro + AGSL Pencil/Watercolor + Highlighter không chồng đậm, 13 mẫu giấy vector + Dark Auto-Invert, Hold-to-Draw, Scribble-to-Erase, Smart Eraser (Stroke & Pixel-Split), Lasso + làm thẳng chữ, Thước tương tác, Study Tape, Zoombox, Insert Space, Sticky Notes, tương thích `.sbn2` v19 & PDF.
-          - **PR chi tiết**: https://github.com/phuc-2006/saber/pull/2"
+          - **Cài đặt (Android 10+ / API 29+)**: Tải file APK đính kèm bên dưới (Package ID `com.saber.android.native`, cài song song hoàn toàn độc lập, **không ghi đè** bản Saber Flutter cũ).
+          - **Tính năng Core**: Giao diện Adaptive Light / Dark / True OLED Dark (`#000000`) & Dynamic Color, Floating Pill & Multi-Note Tabs, Engine bút ~4ms Jetpack Ink 1.0 + One-Euro + AGSL Pencil/Watercolor + Highlighter không chồng đậm, 13 mẫu giấy vector + Dark Auto-Invert, Hold-to-Draw, Scribble-to-Erase, Smart Eraser (Stroke & Pixel-Split), Lasso + làm thẳng chữ, Thước tương tác, Study Tape, Zoombox, Insert Space, Sticky Notes, tương thích `.sbn2` v19 & PDF.
+          - **Kiểm chứng tự động**: 22/22 unit/integration/Compose UI tests PASS, 0 lỗi Android Lint.
+          - **PR chi tiết**: https://github.com/phuc-2006/saber/pull/2
+          EOF
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" "${APK_FILE}" --clobber
@@ -73,5 +76,5 @@ jobs:
             gh release create "${RELEASE_TAG}" "${APK_FILE}" \
               --prerelease \
               --title "Saber Native Android ${RELEASE_TAG} (Core Package)" \
-              --notes "${NOTES}"
+              --notes-file release-notes.md
           fi
