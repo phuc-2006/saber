@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Minimalist crisp pen nib & flowing ink ribbon -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M67.5,27.5 L80.5,40.5 L47,74 L31,77 L34,61 Z" />
+    <path
+        android:fillColor="#EBF3FF"
+        android:pathData="M67.5,27.5 L74,34 L40.5,67.5 L34,61 Z" />
+    <path
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="4.2"
+        android:strokeLineCap="round"
+        android:pathData="M28,81 C42,84 56,74 74,79" />
+</vector>
