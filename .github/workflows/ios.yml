@@ -4,15 +4,8 @@ name: Build for iOS
 # https://docs.flutter.dev/deployment/ios#create-a-build-archive-with-codemagic-cli-tools
 
 on:
-  # Enable manual run
+  # Enable manual run (auto tag/branch triggers disabled for Native Android v2.* releases)
   workflow_dispatch:
-  push:
-    tags:
-      - "**"
-    branches:
-      - "**"
-    paths:
-      - .github/workflows/ios.yml
 
 jobs:
   build-ios:

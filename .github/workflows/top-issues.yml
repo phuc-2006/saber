@@ -1,12 +1,7 @@
 name: Top issues
 on:
+  # Enable manual run (auto tag/schedule triggers disabled on fork)
   workflow_dispatch:
-  push:
-    paths:
-      - .github/workflows/top-issues.yml
-  schedule:
-    # every day at 10:50 am (random time to avoid spikes in GitHub Actions usage)
-    - cron: "50 10 * * *"
 
 permissions:
   actions: read

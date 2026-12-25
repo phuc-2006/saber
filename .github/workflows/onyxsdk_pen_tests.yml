@@ -7,6 +7,8 @@ on:
       - "packages/onyxsdk_pen/**"
       - .github/workflows/onyxsdk_pen_tests.yml
   push:
+    branches:
+      - main
     paths:
       - "packages/onyxsdk_pen/**"
       - .github/workflows/onyxsdk_pen_tests.yml

@@ -1,15 +1,8 @@
 name: Build unofficial snap
 
 on:
+  # Enable manual run (auto tag/branch triggers disabled for Native Android v2.* releases)
   workflow_dispatch:
-  push:
-    tags:
-      - "**"
-    branches:
-      - "**"
-    paths:
-      - .github/workflows/snap.yml
-      - snap/snapcraft.yaml
 
 jobs:
   build-snap:
