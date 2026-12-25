@@ -60,21 +60,29 @@ jobs:
         run: |
           APK_FILE="Saber-Native-Android-${RELEASE_TAG}-debug.apk"
           cat <<'EOF' > release-notes.md
-          ## Saber 100% Native Android — Core Package Preview
+          ## Saber 100% Native Android — __RELEASE_TAG__
 
           Bản dựng **100% Native Android (Kotlin + Jetpack Compose Material 3 + Jetpack Ink 1.0)** không sử dụng Flutter.
 
           - **Cài đặt (Android 10+ / API 29+)**: Tải file APK đính kèm bên dưới (Package ID `com.saber.android.native`, cài song song hoàn toàn độc lập, **không ghi đè** bản Saber Flutter cũ).
-          - **Tính năng Core**: Giao diện Adaptive Light / Dark / True OLED Dark (`#000000`) & Dynamic Color, Floating Pill & Multi-Note Tabs, Engine bút ~4ms Jetpack Ink 1.0 + One-Euro + AGSL Pencil/Watercolor + Highlighter không chồng đậm, 13 mẫu giấy vector + Dark Auto-Invert, Hold-to-Draw, Scribble-to-Erase, Smart Eraser (Stroke & Pixel-Split), Lasso + làm thẳng chữ, Thước tương tác, Study Tape, Zoombox, Insert Space, Sticky Notes, tương thích `.sbn2` v19 & PDF.
-          - **Kiểm chứng tự động**: 22/22 unit/integration/Compose UI tests PASS, 0 lỗi Android Lint.
-          - **PR chi tiết**: https://github.com/phuc-2006/saber/pull/2
+          - **Nâng cấp nổi bật ở `v2.0.0-alpha02`**:
+            - **Mực Vector GPU sắc nét tuyệt đối (25%–1000% zoom)**: Loại bỏ hoàn toàn hiện tượng chữ mờ sau khi nhấc bút; vẽ ruy-băng biến thiên độ rộng mượt mà kèm LRU cache & viewport culling.
+            - **Bộ tối ưu nét chữ hậu xử lý (`StrokeOptimizer`)**: Lấy mẫu đều theo cung, làm mịn Gaussian không lệch pha giữ sắc góc nhọn/dấu tiếng Việt, vuốt thanh đậm tự nhiên & thanh trượt Post-Stroke Smoothing.
+            - **Thước tương tác không chặn bút**: Kéo thân thước bằng ngón tay, xoay 2 ngón, snap sát 3 cạnh ê-ke Set Square & thước đo độ 360°, đồng thời vẽ bút/ngón tay song song không bị chặn.
+            - **Cuộn đa trang liên tục**: Vuốt dọc/ngang mượt mà có quán tính `OverScroller`, viết trực tiếp lên mọi trang đang hiển thị & tải song song nhiều trang PDF.
+            - **Lasso nâng cấp hoàn chỉnh**: Chọn & chạm lại được nét đã khóa để **Mở khóa (Unlock)**, kéo góc co giãn (resize), xoay (rotate), sao chép/dán (Copy/Paste).
+            - **Thanh công cụ 16 công cụ chuẩn Notewise, Bảng & Chèn ảnh**: Đủ 16 công cụ, chèn/sửa bảng nhiều hàng cột, chèn ảnh từ thư viện, tự đóng Popover khi chạm canvas, Page Overview thu nhỏ trang thật & đổi tên ghi chú trực tiếp.
+            - **16 mẫu giấy cao cấp & 6 sắc giấy**: Bổ sung Narrow Ruled, Checklist, Weekly Planner, 6 màu giấy stationery, chọn hướng Dọc/Ngang.
+            - **Nhập Word (`.docx`) & PowerPoint (`.pptx`) 100% Offline**: Chuyển đổi tài liệu Word/Slide tiếng Việt ngay trên máy thành trang ghi chú sắc nét.
+          - **Kiểm chứng tự động**: 35/35 bài kiểm thử (gồm 7 luồng thao tác người dùng thật E2E & 6 kiểm thử UI/UX Skia Native), 0 lỗi Android Lint.
           EOF
+          sed -i "s|__RELEASE_TAG__|${RELEASE_TAG}|g" release-notes.md
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" "${APK_FILE}" --clobber
           else
             gh release create "${RELEASE_TAG}" "${APK_FILE}" \
               --prerelease \
-              --title "Saber Native Android ${RELEASE_TAG} (Core Package)" \
+              --title "Saber Native Android ${RELEASE_TAG}" \
               --notes-file release-notes.md
           fi
