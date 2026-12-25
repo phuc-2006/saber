@@ -129,27 +129,30 @@ fun EditorTopCapsuleBar(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         // Left navigation & undo/redo capsule
-        FloatingPillSurface(contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+        FloatingPillSurface(contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PillIconButton(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back",
                     onClick = onBack,
-                    size = 36.dp,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                 )
                 PillIconButton(
                     icon = Icons.AutoMirrored.Rounded.Undo,
                     contentDescription = "Undo",
                     enabled = uiState.canUndo,
                     onClick = onUndo,
-                    size = 36.dp,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                 )
                 PillIconButton(
                     icon = Icons.AutoMirrored.Rounded.Redo,
                     contentDescription = "Redo",
                     enabled = uiState.canRedo,
                     onClick = onRedo,
-                    size = 36.dp,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                 )
             }
         }
@@ -174,7 +177,7 @@ fun EditorTopCapsuleBar(
                         .clickable { if (!isCurrent) onSelectTab(tab.noteId) },
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -184,7 +187,7 @@ fun EditorTopCapsuleBar(
                             color = if (isCurrent) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 132.dp),
+                            modifier = Modifier.widthIn(max = 152.dp),
                         )
                         if (uiState.openTabs.size > 1) {
                             Icon(
@@ -192,7 +195,7 @@ fun EditorTopCapsuleBar(
                                 contentDescription = "Close tab",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
-                                    .size(16.dp)
+                                    .size(15.dp)
                                     .clip(CircleShape)
                                     .clickable { onCloseTab(tab.noteId) },
                             )
@@ -203,34 +206,38 @@ fun EditorTopCapsuleBar(
         }
 
         // Right page overview, bookmark & export capsule
-        FloatingPillSurface(contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)) {
+        FloatingPillSurface(contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 PillIconButton(
                     icon = if (uiState.currentPage.isBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
                     contentDescription = "Bookmark page",
                     selected = uiState.currentPage.isBookmarked,
                     onClick = onToggleBookmark,
-                    size = 36.dp,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                 )
                 PillIconButton(
                     icon = Icons.Rounded.GridView,
                     contentDescription = "Page Overview",
                     onClick = onOpenOverview,
-                    size = 36.dp,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                 )
                 PillIconButton(
                     icon = Icons.Rounded.IosShare,
                     contentDescription = "Export",
                     selected = uiState.activePopover == EditorPopover.EXPORT_MENU,
                     onClick = onToggleExportMenu,
-                    size = 36.dp,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                 )
                 PillIconButton(
                     icon = Icons.Rounded.MoreVert,
                     contentDescription = "Page Settings",
                     selected = uiState.activePopover == EditorPopover.PAGE_SETTINGS,
                     onClick = onTogglePageSettings,
-                    size = 36.dp,
+                    size = 32.dp,
+                    iconSize = 18.dp,
                 )
             }
         }
@@ -409,13 +416,13 @@ fun EditorAnchoredPopover(
     val cfg = uiState.toolConfig
     AnchoredPopoverContainer(
         visible = uiState.activePopover != EditorPopover.NONE,
-        modifier = modifier.widthIn(min = 280.dp, max = 356.dp),
+        modifier = modifier.widthIn(min = 300.dp, max = 380.dp),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             when (uiState.activePopover) {
                 EditorPopover.PEN_SETTINGS -> {
@@ -425,7 +432,7 @@ fun EditorAnchoredPopover(
                         strokeWidth = cfg.strokeSize,
                         lineStyle = cfg.lineStyle,
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         listOf(ToolType.FOUNTAIN_PEN, ToolType.BALLPOINT_PEN, ToolType.BRUSH_PEN).forEach { pen ->
                             FilterChip(
                                 selected = cfg.activeTool == pen,
@@ -449,7 +456,10 @@ fun EditorAnchoredPopover(
                         onChange = { v -> onUpdateConfig { it.copy(stabilization = v) } },
                     )
                     Text("Line Style", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         LineStyle.entries.forEach { style ->
                             FilterChip(
                                 selected = cfg.lineStyle == style,
@@ -767,11 +777,11 @@ private fun LiveStrokePreview(color: Color, strokeWidth: Float, lineStyle: LineS
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .height(54.dp),
+            .height(44.dp),
         shape = RoundedCornerShape(SaberRadius.Md),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
-        Canvas(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Canvas(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
             val path = Path()
             val steps = 40
             for (i in 0..steps) {
@@ -826,7 +836,12 @@ private fun LabeledSlider(
             Text(label, style = MaterialTheme.typography.labelMedium)
             Text(valueText, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
         }
-        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onChange, valueRange = range)
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onChange,
+            valueRange = range,
+            modifier = Modifier.height(34.dp),
+        )
     }
 }
 

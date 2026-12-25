@@ -147,6 +147,7 @@ fun EditorScreen(
             viewportScale = uiState.viewportScale,
             viewportOffsetX = uiState.viewportOffsetX,
             viewportOffsetY = uiState.viewportOffsetY,
+            isDarkTheme = isDarkTheme,
             onUpdateBox = viewModel::updateTextBox,
             onDeleteBox = viewModel::deleteTextBox,
         )

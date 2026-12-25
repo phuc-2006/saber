@@ -61,12 +61,14 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.saber.android.core.designsystem.FloatingPillSurface
 import com.saber.android.core.designsystem.PillIconButton
+import com.saber.android.core.designsystem.SaberPalette
 import com.saber.android.core.designsystem.SaberRadius
 import com.saber.android.core.designsystem.SaberThemeExtras
 import com.saber.android.core.model.FloatingTextBox
@@ -76,6 +78,7 @@ import com.saber.android.core.model.RectBounds
 import com.saber.android.core.model.RulerMode
 import com.saber.android.core.model.StrokePoint
 import com.saber.android.core.model.ToolConfiguration
+import com.saber.android.core.model.ToolType
 import com.saber.android.engine.ink.RulerState
 import java.util.UUID
 import kotlin.math.cos
@@ -325,8 +328,9 @@ fun ZoomboxPanel(
                         strokeWidth = 1.5f,
                     )
 
-                    // Render existing page strokes overlapping zoombox region
-                    for (stroke in page.strokes) {
+                    // Render existing page strokes overlapping zoombox region (highlighters beneath ink)
+                    val orderedStrokes = page.strokes.sortedBy { if (it.toolType == ToolType.HIGHLIGHTER) 0 else 1 }
+                    for (stroke in orderedStrokes) {
                         if (!stroke.bounds.intersects(region) || stroke.points.size < 2) continue
                         val path = Path()
                         stroke.points.forEachIndexed { idx, pt ->
@@ -334,9 +338,10 @@ fun ZoomboxPanel(
                             val vy = (pt.y - region.top) * sy
                             if (idx == 0) path.moveTo(vx, vy) else path.lineTo(vx, vy)
                         }
+                        val strokeAlpha = if (stroke.toolType == ToolType.HIGHLIGHTER) 0.38f else stroke.opacity
                         drawPath(
                             path = path,
-                            color = Color(stroke.colorArgb),
+                            color = Color(stroke.colorArgb).copy(alpha = strokeAlpha),
                             style = Stroke(width = (stroke.size * sx).coerceAtLeast(2f), cap = StrokeCap.Round),
                         )
                     }
@@ -370,36 +375,46 @@ fun FloatingTextBoxesOverlay(
     viewportScale: Float,
     viewportOffsetX: Float,
     viewportOffsetY: Float,
+    isDarkTheme: Boolean = false,
     onUpdateBox: (FloatingTextBox) -> Unit,
     onDeleteBox: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val density = LocalDensity.current
     Box(modifier = modifier.fillMaxSize()) {
         for (box in textBoxes) {
             val sx = viewportOffsetX + box.x * viewportScale
             val sy = viewportOffsetY + box.y * viewportScale
-            val sw = (box.width * viewportScale).coerceIn(130f, 900f)
-            val sh = (box.height * viewportScale).coerceIn(72f, 600f)
+            val swPx = box.width * viewportScale
+            val shPx = box.height * viewportScale
+            val boxWidthDp = with(density) { swPx.toDp() }.coerceIn(148.dp, 360.dp)
+            val boxHeightDp = with(density) { shPx.toDp() }.coerceIn(104.dp, 280.dp)
 
             val bg = if (box.isStickyNote) {
-                Color(box.backgroundColorArgb)
+                resolveStickyBackground(box.backgroundColorArgb, isDarkTheme)
             } else {
-                MaterialTheme.colorScheme.surface.copy(alpha = 0.82f)
+                MaterialTheme.colorScheme.surface.copy(alpha = 0.86f)
             }
+            val textColor = if (isDarkTheme) Color(0xFFEAEBF2) else Color(box.textColorArgb)
+            val adaptiveFontSp = (box.fontSizeSp * viewportScale.coerceIn(0.82f, 1.15f)).coerceIn(12f, 20f)
 
             Surface(
                 modifier = Modifier
                     .offset { IntOffset(sx.roundToInt(), sy.roundToInt()) }
-                    .size(width = (sw / 2.2f).dp.coerceIn(140.dp, 360.dp), height = (sh / 2.2f).dp.coerceIn(82.dp, 260.dp)),
+                    .size(width = boxWidthDp, height = boxHeightDp),
                 shape = RoundedCornerShape(if (box.isStickyNote) 14.dp else 10.dp),
                 color = bg,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (box.isStickyNote) Color.Black.copy(alpha = 0.08f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.45f),
+                    color = if (box.isStickyNote) {
+                        if (isDarkTheme) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f)
+                    } else {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    },
                 ),
                 shadowElevation = if (box.isStickyNote) 6.dp else 2.dp,
             ) {
-                Column(modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                Column(modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 8.dp)) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -420,13 +435,13 @@ fun FloatingTextBoxesOverlay(
                         Icon(
                             imageVector = Icons.Rounded.DragIndicator,
                             contentDescription = "Move",
-                            tint = Color(box.textColorArgb).copy(alpha = 0.45f),
+                            tint = textColor.copy(alpha = 0.45f),
                             modifier = Modifier.size(16.dp),
                         )
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Delete",
-                            tint = Color(box.textColorArgb).copy(alpha = 0.55f),
+                            tint = textColor.copy(alpha = 0.55f),
                             modifier = Modifier
                                 .size(16.dp)
                                 .clickable { onDeleteBox(box.id) },
@@ -437,15 +452,28 @@ fun FloatingTextBoxesOverlay(
                         value = box.text,
                         onValueChange = { onUpdateBox(box.copy(text = it)) },
                         textStyle = TextStyle(
-                            color = Color(box.textColorArgb),
-                            fontSize = box.fontSizeSp.sp,
-                            lineHeight = (box.fontSizeSp * 1.35f).sp,
+                            color = textColor,
+                            fontSize = adaptiveFontSp.sp,
+                            lineHeight = (adaptiveFontSp * 1.32f).sp,
                         ),
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
         }
+    }
+}
+
+private fun resolveStickyBackground(lightArgb: Long, isDarkTheme: Boolean): Color {
+    if (!isDarkTheme) return Color(lightArgb)
+    return when (lightArgb) {
+        0xFFFFF3B0L -> SaberPalette.StickyYellowDark
+        0xFFD4F1FFL -> SaberPalette.StickyBlueDark
+        0xFFE2F7B0L -> SaberPalette.StickyGreenDark
+        0xFFFFD6E6L -> SaberPalette.StickyPinkDark
+        0xFFE4E2FFL -> SaberPalette.StickyPurpleDark
+        0xFFFFD4BCL -> SaberPalette.StickyOrangeDark
+        else -> SaberPalette.StickyYellowDark
     }
 }
 

@@ -86,9 +86,9 @@ class LowLatencyInkCanvasView(
     private var dryCacheDirty: Boolean = true
 
     // Live interaction state
-    private val inProgressStrokesView: InProgressStrokesView
+    private val inProgressStrokesView: InProgressStrokesView?
     private val dryCanvasView: DryInkLayerView
-    private val predictor: MotionEventPredictor
+    private val predictor: MotionEventPredictor?
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
@@ -120,7 +120,7 @@ class LowLatencyInkCanvasView(
             if (recognized != null) {
                 activeHoldShape = recognized
                 activeJetpackStrokeId?.let {
-                    inProgressStrokesView.cancelStroke(it)
+                    inProgressStrokesView?.cancelStroke(it)
                     activeJetpackStrokeId = null
                 }
                 performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -158,7 +158,7 @@ class LowLatencyInkCanvasView(
     private val finishedListener = object : InProgressStrokesFinishedListener {
         override fun onStrokesFinished(strokes: Map<InProgressStrokeId, Stroke>) {
             if (strokes.isNotEmpty()) {
-                inProgressStrokesView.removeFinishedStrokes(strokes.keys)
+                inProgressStrokesView?.removeFinishedStrokes(strokes.keys)
             }
         }
     }
@@ -168,18 +168,20 @@ class LowLatencyInkCanvasView(
         dryCanvasView = DryInkLayerView(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
         }
-        inProgressStrokesView = InProgressStrokesView(context).apply {
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
-            addFinishedStrokesListener(finishedListener)
-        }
         addView(dryCanvasView)
-        addView(inProgressStrokesView)
-        predictor = MotionEventPredictor.newInstance(this)
+        inProgressStrokesView = runCatching {
+            InProgressStrokesView(context).apply {
+                layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+                addFinishedStrokesListener(finishedListener)
+            }
+        }.getOrNull()
+        inProgressStrokesView?.let { addView(it) }
+        predictor = runCatching { MotionEventPredictor.newInstance(this) }.getOrNull()
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        runCatching { inProgressStrokesView.eagerInit() }
+        runCatching { inProgressStrokesView?.eagerInit() }
     }
 
     override fun onDetachedFromWindow() {
@@ -250,7 +252,7 @@ class LowLatencyInkCanvasView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        predictor.record(event)
+        predictor?.record(event)
         scaleDetector.onTouchEvent(event)
 
         val actionMasked = event.actionMasked
@@ -431,7 +433,7 @@ class LowLatencyInkCanvasView(
                         lineStyle = toolConfig.lineStyle,
                     )
                     activeJetpackStrokeId = runCatching {
-                        inProgressStrokesView.startStroke(
+                        inProgressStrokesView?.startStroke(
                             event = event,
                             pointerId = activePointerId,
                             brush = brush,
@@ -524,9 +526,9 @@ class LowLatencyInkCanvasView(
 
                 // Feed real + predicted MotionEvent into Jetpack Ink 1.0 front-buffered overlay
                 activeJetpackStrokeId?.let { id ->
-                    val predicted = predictor.predict()
+                    val predicted = predictor?.predict()
                     runCatching {
-                        inProgressStrokesView.addToStroke(event, activePointerId, id, predicted)
+                        inProgressStrokesView?.addToStroke(event, activePointerId, id, predicted)
                     }
                     predicted?.recycle()
                 } ?: dryCanvasView.invalidate()
@@ -614,7 +616,7 @@ class LowLatencyInkCanvasView(
             }
             isDrawingPen(tool) -> {
                 activeJetpackStrokeId?.let { id ->
-                    runCatching { inProgressStrokesView.finishStroke(event, activePointerId, id) }
+                    runCatching { inProgressStrokesView?.finishStroke(event, activePointerId, id) }
                     activeJetpackStrokeId = null
                 }
 
@@ -663,7 +665,7 @@ class LowLatencyInkCanvasView(
     private fun cancelActiveDrawing(event: MotionEvent) {
         mainHandler.removeCallbacks(holdToDrawRunnable)
         activeJetpackStrokeId?.let { id ->
-            runCatching { inProgressStrokesView.cancelStroke(id, event) }
+            runCatching { inProgressStrokesView?.cancelStroke(id, event) }
             activeJetpackStrokeId = null
         }
         activeRawPoints.clear()

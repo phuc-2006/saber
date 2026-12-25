@@ -104,45 +104,129 @@ class NoteDocumentStore @Inject constructor(
         // Paper background
         canvas.drawColor(firstPage.backgroundColorArgb.toInt())
 
-        // Subtle template lines
+        // Crisp template lines for all 13 paper styles
         val guidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0x30358DF1
+            color = 0x38358DF1
             strokeWidth = 1f
+            style = Paint.Style.STROKE
+        }
+        val marginPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0x55E53838
+            strokeWidth = 1.2f
+            style = Paint.Style.STROKE
         }
         val stepY = (firstPage.lineSpacing * scaleY).coerceAtLeast(10f)
         when (firstPage.paperTemplate) {
-            PaperTemplate.RULED, PaperTemplate.COLLEGE_LTR, PaperTemplate.COLLEGE_RTL,
-            PaperTemplate.CORNELL_A, PaperTemplate.CORNELL_B -> {
+            PaperTemplate.BLANK -> Unit
+            PaperTemplate.RULED -> {
                 var y = stepY * 2f
                 while (y < thumbHeight) {
                     canvas.drawLine(0f, y, thumbWidth.toFloat(), y, guidePaint)
                     y += stepY
                 }
             }
-            PaperTemplate.GRID, PaperTemplate.ENGINEERING_GRID -> {
-                var y = stepY
+            PaperTemplate.COLLEGE_LTR, PaperTemplate.COLLEGE_RTL -> {
+                var y = stepY * 2f
                 while (y < thumbHeight) {
                     canvas.drawLine(0f, y, thumbWidth.toFloat(), y, guidePaint)
                     y += stepY
                 }
-                var x = stepY
+                val mx = if (firstPage.paperTemplate == PaperTemplate.COLLEGE_LTR) thumbWidth * 0.16f else thumbWidth * 0.84f
+                canvas.drawLine(mx, 0f, mx, thumbHeight.toFloat(), marginPaint)
+            }
+            PaperTemplate.CORNELL_A, PaperTemplate.CORNELL_B -> {
+                val headerY = thumbHeight * 0.14f
+                val summaryY = thumbHeight * 0.78f
+                val cueX = if (firstPage.paperTemplate == PaperTemplate.CORNELL_A) thumbWidth * 0.30f else thumbWidth * 0.70f
+                canvas.drawLine(14f, headerY, thumbWidth - 14f, headerY, marginPaint)
+                canvas.drawLine(cueX, headerY, cueX, summaryY, marginPaint)
+                canvas.drawLine(14f, summaryY, thumbWidth - 14f, summaryY, marginPaint)
+                val sx = if (firstPage.paperTemplate == PaperTemplate.CORNELL_A) cueX + 4f else 14f
+                val ex = if (firstPage.paperTemplate == PaperTemplate.CORNELL_A) thumbWidth - 14f else cueX - 4f
+                var y = headerY + stepY
+                while (y < summaryY) {
+                    canvas.drawLine(sx, y, ex, y, guidePaint)
+                    y += stepY
+                }
+            }
+            PaperTemplate.GRID, PaperTemplate.ENGINEERING_GRID -> {
+                val gStep = if (firstPage.paperTemplate == PaperTemplate.ENGINEERING_GRID) (stepY * 0.7f).coerceAtLeast(8f) else stepY
+                var y = gStep
+                while (y < thumbHeight) {
+                    canvas.drawLine(0f, y, thumbWidth.toFloat(), y, guidePaint)
+                    y += gStep
+                }
+                var x = gStep
                 while (x < thumbWidth) {
                     canvas.drawLine(x, 0f, x, thumbHeight.toFloat(), guidePaint)
-                    x += stepY
+                    x += gStep
                 }
             }
             PaperTemplate.DOT -> {
+                val dotPaint = Paint(guidePaint).apply { style = Paint.Style.FILL }
                 var y = stepY
                 while (y < thumbHeight) {
                     var x = stepY
                     while (x < thumbWidth) {
-                        canvas.drawCircle(x, y, 1.2f, guidePaint)
+                        canvas.drawCircle(x, y, 1.3f, dotPaint)
                         x += stepY
                     }
                     y += stepY
                 }
             }
-            else -> Unit
+            PaperTemplate.HEXAGONAL_GRID -> {
+                val r = (stepY * 0.9f).coerceAtLeast(11f)
+                val dx = r * 1.5f
+                val dy = r * 1.732f
+                val hexPath = Path()
+                var col = 0
+                var cx = 0f
+                while (cx < thumbWidth + r) {
+                    var cy = if (col % 2 == 0) 0f else dy * 0.5f
+                    while (cy < thumbHeight + r) {
+                        hexPath.reset()
+                        for (i in 0 until 6) {
+                            val angle = Math.toRadians(60.0 * i)
+                            val px = (cx + r * kotlin.math.cos(angle)).toFloat()
+                            val py = (cy + r * kotlin.math.sin(angle)).toFloat()
+                            if (i == 0) hexPath.moveTo(px, py) else hexPath.lineTo(px, py)
+                        }
+                        hexPath.close()
+                        canvas.drawPath(hexPath, guidePaint)
+                        cy += dy
+                    }
+                    cx += dx
+                    col++
+                }
+            }
+            PaperTemplate.ISOMETRIC_GRID -> {
+                val isoStep = (stepY * 1.15f).coerceAtLeast(14f)
+                var x = 0f
+                while (x <= thumbWidth) {
+                    canvas.drawLine(x, 0f, x, thumbHeight.toFloat(), guidePaint)
+                    x += isoStep
+                }
+                val slope = 0.57735f
+                val dy = isoStep * 2f * slope
+                var y = -thumbWidth * slope
+                while (y < thumbHeight + thumbWidth * slope) {
+                    canvas.drawLine(0f, y, thumbWidth.toFloat(), y + thumbWidth * slope, guidePaint)
+                    canvas.drawLine(0f, y + thumbWidth * slope, thumbWidth.toFloat(), y, guidePaint)
+                    y += dy
+                }
+            }
+            PaperTemplate.MUSIC_SCORE, PaperTemplate.GUITAR_TABLATURE -> {
+                val lineCount = if (firstPage.paperTemplate == PaperTemplate.MUSIC_SCORE) 5 else 6
+                val lineGap = 6.5f
+                var top = 28f
+                while (top + lineGap * lineCount < thumbHeight - 16f) {
+                    for (i in 0 until lineCount) {
+                        val y = top + i * lineGap
+                        canvas.drawLine(14f, y, thumbWidth - 14f, y, guidePaint)
+                    }
+                    top += lineGap * (lineCount - 1) + 28f
+                }
+            }
         }
 
         // Strokes preview

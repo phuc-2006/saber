@@ -186,7 +186,7 @@ fun QuickCreateNoteSheet(
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         modifier = Modifier
-                            .width(86.dp)
+                            .width(92.dp)
                             .clip(RoundedCornerShape(SaberRadius.Sm))
                             .clickable { selectedTemplate = template }
                             .padding(4.dp),
@@ -210,6 +210,7 @@ fun QuickCreateNoteSheet(
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                         )
                     }
                 }
