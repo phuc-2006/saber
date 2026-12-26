@@ -16,6 +16,7 @@ import com.saber.android.core.model.PaperSize
 import com.saber.android.core.model.PaperTemplate
 import com.saber.android.core.model.Tag
 import com.saber.android.core.model.ThemeMode
+import com.saber.android.core.pdf.OfficeDocumentImporter
 import com.saber.android.core.pdf.PdfDocumentManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -57,6 +58,7 @@ class HomeViewModel @Inject constructor(
     private val repository: NoteRepository,
     private val preferencesRepository: PreferencesRepository,
     private val pdfManager: PdfDocumentManager,
+    private val officeImporter: OfficeDocumentImporter,
 ) : ViewModel() {
 
     private val selectedSection = MutableStateFlow<HomeSection>(HomeSection.AllNotes)
@@ -169,6 +171,8 @@ class HomeViewModel @Inject constructor(
         canvasMode: CanvasMode,
         paperTemplate: PaperTemplate,
         paperSize: PaperSize,
+        backgroundColorArgb: Long = 0xFFFFFFFF,
+        landscape: Boolean = false,
         onCreated: (String) -> Unit,
     ) {
         viewModelScope.launch {
@@ -178,6 +182,8 @@ class HomeViewModel @Inject constructor(
                 canvasMode = canvasMode,
                 paperTemplate = paperTemplate,
                 paperSize = paperSize,
+                backgroundColorArgb = backgroundColorArgb,
+                landscape = landscape,
             )
             onCreated(id)
         }
@@ -194,10 +200,38 @@ class HomeViewModel @Inject constructor(
                     paperTemplate = PaperTemplate.BLANK,
                     pdfSourcePath = imported.localPath,
                     pageCount = imported.pageCount,
+                    pageSizes = imported.pageSizes,
                 )
                 onCreated(id)
             }.onFailure {
                 statusMessage.value = "Failed to import PDF: ${it.localizedMessage}"
+            }
+        }
+    }
+
+    fun importOfficeDocument(
+        uri: Uri,
+        fileName: String,
+        folderId: String?,
+        onCreated: (String) -> Unit,
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                val imported = officeImporter.importOfficeUri(uri, fileName)
+                val cleanTitle = fileName.substringBeforeLast('.').ifBlank { "Imported Document" }
+                val id = repository.createNote(
+                    title = cleanTitle,
+                    folderId = folderId,
+                    canvasMode = CanvasMode.PAGED_VERTICAL,
+                    paperTemplate = PaperTemplate.BLANK,
+                    pdfSourcePath = imported.localPath,
+                    pageCount = imported.pageCount,
+                    pageSizes = imported.pageSizes,
+                )
+                statusMessage.value = "Imported $cleanTitle (${imported.pageCount} pages)"
+                onCreated(id)
+            }.onFailure {
+                statusMessage.value = "Failed to import Word/PPTX: ${it.localizedMessage}"
             }
         }
     }

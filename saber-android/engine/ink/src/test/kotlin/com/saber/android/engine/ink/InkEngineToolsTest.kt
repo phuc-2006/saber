@@ -309,6 +309,147 @@ class InkEngineToolsTest {
         assertEquals(0.25f, viewport.scale, 1e-4f)
     }
 
+    @Test
+    fun strokeOptimizerSmoothsJitterZeroPhasePreservesCornersAndTapers() {
+        // Jittery curved line with alternating +/- 3px tremor
+        val jittery = (0..40).map { i ->
+            val x = 100f + i * 8f
+            val y = 200f + (sin(i * 0.25) * 30.0).toFloat() + (if (i % 2 == 0) 3.2f else -3.2f)
+            StrokePoint(x, y, pressure = 1.0f, timestampMs = i * 10L)
+        }
+        val optimized = StrokeOptimizer.optimize(
+            rawPoints = jittery,
+            toolType = ToolType.FOUNTAIN_PEN,
+            strokeSize = 4f,
+            strength = 0.75f,
+            pressureEnabled = true,
+        )
+        assertTrue(optimized.size >= 10)
+        // Endpoints pinned (zero phase shift!)
+        assertEquals(jittery.first().x, optimized.first().x, 0.5f)
+        assertEquals(jittery.last().x, optimized.last().x, 0.5f)
+        // Velocity/taper pressure variation synthesized even when touch reports constant 1.0
+        val pRange = optimized.maxOf { it.pressure } - optimized.minOf { it.pressure }
+        assertTrue("Expected natural taper variation, got $pRange", pRange > 0.1f)
+
+        // Sharp V-corner preservation
+        val sharpV = buildList {
+            for (i in 0..10) add(StrokePoint(100f + i * 10f, 100f + i * 15f, timestampMs = i * 10L))
+            for (i in 1..10) add(StrokePoint(200f + i * 10f, 250f - i * 15f, timestampMs = (10 + i) * 10L))
+        }
+        val optV = StrokeOptimizer.optimize(sharpV, ToolType.BALLPOINT_PEN, 3.5f, strength = 0.7f)
+        val maxY = optV.maxOf { it.y }
+        assertTrue("Expected sharp V apex near y=250 to remain crisp (>244), got $maxY", maxY > 244f)
+    }
+
+    @Test
+    fun rulerBodyHitTestSeparatesInnerDragFromOuterDrawingEdgeAndSnapsSetSquare() {
+        val straight = RulerState(
+            visible = true,
+            mode = RulerMode.STRAIGHT_EDGE,
+            centerX = 500f,
+            centerY = 400f,
+            angleDegrees = 0f,
+            length = 600f,
+            thickness = 100f,
+        )
+        assertTrue(straight.containsBodyPoint(500f, 400f))
+        // Drawing right outside the top edge (y=346) MUST NOT be inside ruler body, and MUST snap to edge!
+        assertFalse(straight.containsBodyPoint(500f, 346f))
+        assertNotNull(straight.snapPointIfNearEdge(500f, 346f))
+
+        // Set Square 45-degree triangle snapping on bottom & vertical legs
+        val setSquare = straight.copy(mode = RulerMode.TRIANGLE_45)
+        val (bl, br, tl) = setSquare.triangleVerticesLocal()
+        val midBottomX = 500f + (bl.first + br.first) * 0.5f
+        val midBottomY = 400f + bl.second + 10f
+        val snappedTri = setSquare.snapPointIfNearEdge(midBottomX, midBottomY)
+        assertNotNull("Expected Set Square bottom edge snap", snappedTri)
+        assertEquals(400f + bl.second, snappedTri!!.second, 1f)
+    }
+
+    @Test
+    fun lassoSmartSelectAndTapHitTestAllowReSelectingLockedStrokesForUnlock() {
+        val locked = makeStroke("locked-1", listOf(StrokePoint(150f, 200f), StrokePoint(300f, 200f)), isLocked = true)
+        val unlocked = makeStroke("free-1", listOf(StrokePoint(150f, 400f), StrokePoint(300f, 400f)), isLocked = false)
+
+        // Lassoing ONLY over the locked stroke MUST select it so user can Unlock!
+        val overLocked = listOf(
+            StrokePoint(120f, 170f),
+            StrokePoint(330f, 170f),
+            StrokePoint(330f, 230f),
+            StrokePoint(120f, 230f),
+        )
+        val smartHits = LassoEngine.selectStrokesSmart(listOf(locked, unlocked), overLocked, LassoMode.FREEFORM)
+        assertEquals(setOf("locked-1"), smartHits)
+
+        // Tapping directly on the locked stroke MUST also hit it!
+        val tappedId = LassoEngine.hitTestStrokeAtPoint(listOf(locked, unlocked), 220f, 204f)
+        assertEquals("locked-1", tappedId)
+    }
+
+    @Test
+    fun multiPageLayoutContinuousVerticalAndHorizontalHitTestsCorrectPage() {
+        val pages = listOf(
+            NotePage(index = 0, width = 1000f, height = 1414f),
+            NotePage(index = 1, width = 1000f, height = 1414f),
+            NotePage(index = 2, width = 1000f, height = 1414f),
+        )
+        val vertical = MultiPageLayout(pages, com.saber.android.core.model.CanvasMode.PAGED_VERTICAL, pageGap = 44f)
+        val (pIdx, lx, ly) = vertical.hitTestPage(250f, 1414f + 44f + 200f)
+        assertEquals(1, pIdx)
+        assertEquals(250f, lx, 0.1f)
+        assertEquals(200f, ly, 0.1f)
+        assertEquals(2, vertical.activePageForCenter(500f, 3200f))
+
+        val horizontal = MultiPageLayout(pages, com.saber.android.core.model.CanvasMode.PAGED_HORIZONTAL, pageGap = 44f)
+        val (hpIdx, hlx, hly) = horizontal.hitTestPage(1000f + 44f + 150f, 300f)
+        assertEquals(1, hpIdx)
+        assertEquals(150f, hlx, 0.1f)
+        assertEquals(300f, hly, 0.1f)
+    }
+
+    @Test
+    fun smartEraserRespectsEraseLockedToggleAndCircleToLassoDetectsLoopsOnly() {
+        val locked = makeStroke("locked", listOf(StrokePoint(200f, 200f), StrokePoint(260f, 200f)), isLocked = true)
+        val protectedRes = SmartEraser.eraseAt(
+            strokes = listOf(locked),
+            eraserX = 230f,
+            eraserY = 200f,
+            eraserRadius = 24f,
+            mode = EraserMode.STROKE,
+            filter = EraserFilter(eraseLocked = false),
+        )
+        assertFalse(protectedRes.changed)
+        assertEquals(1, protectedRes.remainingStrokes.size)
+
+        val unlockedRes = SmartEraser.eraseAt(
+            strokes = listOf(locked),
+            eraserX = 230f,
+            eraserY = 200f,
+            eraserRadius = 24f,
+            mode = EraserMode.STROKE,
+            filter = EraserFilter(eraseLocked = true),
+        )
+        assertTrue(unlockedRes.changed)
+        assertTrue(unlockedRes.remainingStrokes.isEmpty())
+
+        // Circle-to-Lasso: large closed loop around existing stroke triggers selection
+        val existing = makeStroke("formula", listOf(StrokePoint(280f, 300f), StrokePoint(340f, 300f)))
+        val bigLoop = (0..28).map { i ->
+            val a = 2.0 * PI * i / 28.0
+            StrokePoint(x = (310.0 + 70.0 * cos(a)).toFloat(), y = (300.0 + 55.0 * sin(a)).toFloat())
+        }
+        assertEquals(setOf("formula"), CircleToLassoDetector.findEnclosedStrokes(bigLoop, listOf(existing)))
+
+        // Small handwritten letter 'o' MUST NOT trigger Circle-to-Lasso
+        val tinyO = (0..16).map { i ->
+            val a = 2.0 * PI * i / 16.0
+            StrokePoint(x = (310.0 + 10.0 * cos(a)).toFloat(), y = (300.0 + 10.0 * sin(a)).toFloat())
+        }
+        assertTrue(CircleToLassoDetector.findEnclosedStrokes(tinyO, listOf(existing)).isEmpty())
+    }
+
     private fun makeStroke(
         id: String,
         points: List<StrokePoint>,

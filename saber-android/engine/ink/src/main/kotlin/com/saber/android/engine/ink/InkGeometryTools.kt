@@ -1,8 +1,8 @@
 package com.saber.android.engine.ink
 
+import com.saber.android.core.model.CanvasMode
 import com.saber.android.core.model.EraserFilter
 import com.saber.android.core.model.EraserMode
-import com.saber.android.core.model.FloatingTextBox
 import com.saber.android.core.model.InkStroke
 import com.saber.android.core.model.LassoMode
 import com.saber.android.core.model.NotePage
@@ -10,7 +10,6 @@ import com.saber.android.core.model.RectBounds
 import com.saber.android.core.model.RulerMode
 import com.saber.android.core.model.ShapeKind
 import com.saber.android.core.model.StrokePoint
-import com.saber.android.core.model.StudyTapeItem
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.abs
@@ -19,8 +18,8 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 data class RecognizedShape(
     val kind: ShapeKind,
@@ -29,7 +28,6 @@ data class RecognizedShape(
 
 /**
  * Geometric Hold-to-Draw recognizer supporting Lines, Arrows, Circles, Ovals, Rectangles, and Triangles.
- * Designed for zero-latency on-device execution when the user pauses their stylus at stroke end.
  */
 object HoldToDrawRecognizer {
 
@@ -46,16 +44,13 @@ object HoldToDrawRecognizer {
 
         val endToEnd = hypot(last.x - first.x, last.y - first.y)
 
-        // 1. Straight line check (high straightness ratio)
         if (endToEnd / pathLength > 0.90f) {
             val snapped = snapAngleIfClose(first, last)
             return RecognizedShape(ShapeKind.LINE, listOf(first, snapped))
         }
 
-        // Closed shape threshold: start and end reasonably close relative to bounding diagonal
         val isClosed = endToEnd < diag * 0.38f
         if (!isClosed) {
-            // Check for simple polyline / arrow? Fallback to snapped line if mostly linear
             val maxPerp = maxDistanceFromSegment(rawPoints, first, last)
             if (maxPerp < endToEnd * 0.14f) {
                 return RecognizedShape(ShapeKind.LINE, listOf(first, snapAngleIfClose(first, last)))
@@ -63,7 +58,6 @@ object HoldToDrawRecognizer {
             return null
         }
 
-        // 2. Circle / Oval radial fit check
         val cx = bounds.centerX
         val cy = bounds.centerY
         val rx = (bounds.width * 0.5f).coerceAtLeast(1f)
@@ -83,7 +77,6 @@ object HoldToDrawRecognizer {
             return RecognizedShape(if (isCircle) ShapeKind.CIRCLE else ShapeKind.OVAL, pts)
         }
 
-        // 3. Polygon simplification via Ramer-Douglas-Peucker to distinguish Triangle vs Rectangle
         val simplified = rdpSimplify(rawPoints, epsilon = diag * 0.065f)
         val corners = simplified.dropLast(1)
         if (corners.size == 3) {
@@ -91,7 +84,6 @@ object HoldToDrawRecognizer {
             return RecognizedShape(ShapeKind.TRIANGLE, closedTri)
         }
 
-        // 4. Default closed angular shape -> clean axis-aligned Rectangle
         val rectPts = listOf(
             StrokePoint(bounds.left, bounds.top),
             StrokePoint(bounds.right, bounds.top),
@@ -116,13 +108,14 @@ object HoldToDrawRecognizer {
             ShapeKind.LINE, ShapeKind.POLYLINE -> listOf(start, snapAngleIfClose(start, end))
             ShapeKind.ARROW -> generateArrowPoints(start, end, doubleEnded = false)
             ShapeKind.DOUBLE_ARROW -> generateArrowPoints(start, end, doubleEnded = true)
-            ShapeKind.RECTANGLE, ShapeKind.ROUNDED_RECT -> listOf(
+            ShapeKind.RECTANGLE -> listOf(
                 StrokePoint(left, top),
                 StrokePoint(right, top),
                 StrokePoint(right, bottom),
                 StrokePoint(left, bottom),
                 StrokePoint(left, top),
             )
+            ShapeKind.ROUNDED_RECT -> generateRoundedRectPoints(left, top, right, bottom)
             ShapeKind.CIRCLE -> {
                 val r = max(rx, ry)
                 generateEllipsePoints(cx, cy, r, r)
@@ -136,6 +129,24 @@ object HoldToDrawRecognizer {
             )
             ShapeKind.POLYGON -> generateRegularPolygon(cx, cy, max(rx, ry), sides = 6)
         }
+    }
+
+    private fun generateRoundedRectPoints(left: Float, top: Float, right: Float, bottom: Float): List<StrokePoint> {
+        val r = min((right - left) * 0.2f, (bottom - top) * 0.2f).coerceIn(4f, 32f)
+        val pts = mutableListOf<StrokePoint>()
+        fun addArc(cx: Float, cy: Float, startDeg: Double, endDeg: Double) {
+            val steps = 6
+            for (i in 0..steps) {
+                val rad = Math.toRadians(startDeg + (endDeg - startDeg) * i / steps)
+                pts.add(StrokePoint((cx + r * cos(rad)).toFloat(), (cy + r * sin(rad)).toFloat()))
+            }
+        }
+        addArc(right - r, top + r, -90.0, 0.0)
+        addArc(right - r, bottom - r, 0.0, 90.0)
+        addArc(left + r, bottom - r, 90.0, 180.0)
+        addArc(left + r, top + r, 180.0, 270.0)
+        pts.add(pts.first())
+        return pts
     }
 
     private fun generateArrowPoints(start: StrokePoint, end: StrokePoint, doubleEnded: Boolean): List<StrokePoint> {
@@ -168,7 +179,7 @@ object HoldToDrawRecognizer {
         return list
     }
 
-    private fun generateEllipsePoints(cx: Float, cy: Float, rx: Float, ry: Float, segments: Int = 48): List<StrokePoint> =
+    private fun generateEllipsePoints(cx: Float, cy: Float, rx: Float, ry: Float, segments: Int = 56): List<StrokePoint> =
         (0..segments).map { i ->
             val theta = (2.0 * PI * i) / segments
             StrokePoint(
@@ -245,7 +256,6 @@ object HoldToDrawRecognizer {
 
 /**
  * Fast on-device Scribble-to-Erase gesture detector.
- * Detects rapid zig-zag direction reversals overlapping existing strokes.
  */
 object ScribbleToEraseDetector {
 
@@ -282,7 +292,6 @@ object ScribbleToEraseDetector {
             hasPrevVec = true
         }
 
-        // High ink density inside compact bounding box + >= 3 sharp reversals
         val densityRatio = pathLen / diag
         return sharpReversals >= 3 && densityRatio >= 2.8f
     }
@@ -327,7 +336,7 @@ object SmartEraser {
         val out = ArrayList<InkStroke>(strokes.size)
 
         for (stroke in strokes) {
-            if (stroke.isLocked || !matchesFilter(stroke, filter) || !stroke.bounds.intersects(eraserBox)) {
+            if ((stroke.isLocked && !filter.eraseLocked) || !matchesFilter(stroke, filter) || !stroke.bounds.intersects(eraserBox)) {
                 out.add(stroke)
                 continue
             }
@@ -413,11 +422,16 @@ object SmartEraser {
 }
 
 /**
- * Lasso selection engine (Freeform polygon + Rectangle), affine transforms (move/scale/rotate),
- * and Handwriting Straightener (estimates baseline tilt angle via linear regression and levels ink).
+ * Lasso selection engine (Freeform + Rectangle + Tap-to-Select, including smart locked-item selection
+ * so locked strokes can ALWAYS be re-selected and unlocked!), affine transforms, and Handwriting Straightener.
  */
 object LassoEngine {
 
+    /**
+     * Selects strokes enclosed by [lassoPath].
+     * When [includeLocked] is false, returns only unlocked strokes; use [selectStrokesSmart]
+     * to prioritize unlocked strokes while still allowing locked strokes to be selected & unlocked!
+     */
     fun selectStrokes(
         strokes: List<InkStroke>,
         lassoPath: List<StrokePoint>,
@@ -435,10 +449,52 @@ object LassoEngine {
                         LassoMode.FREEFORM -> pointInPolygon(pt.x, pt.y, lassoPath)
                     }
                 }
-                hitCount > 0 && hitCount >= (stroke.points.size * 0.35f).toInt().coerceAtLeast(1)
+                hitCount > 0 && hitCount >= (stroke.points.size * 0.30f).toInt().coerceAtLeast(1)
             }
             .map { it.id }
             .toSet()
+    }
+
+    /**
+     * Smart selection: prioritizes unlocked strokes when both unlocked and locked strokes overlap,
+     * and falls back to selecting locked strokes if only locked strokes are inside the lasso —
+     * solving the "locked items cannot be edited or unlocked" bug!
+     */
+    fun selectStrokesSmart(
+        strokes: List<InkStroke>,
+        lassoPath: List<StrokePoint>,
+        mode: LassoMode,
+    ): Set<String> {
+        val unlockedHits = selectStrokes(strokes, lassoPath, mode, includeLocked = false)
+        if (unlockedHits.isNotEmpty()) return unlockedHits
+        return selectStrokes(strokes, lassoPath, mode, includeLocked = true)
+    }
+
+    /**
+     * Tap-to-select a single stroke (unlocked or locked!) so users can tap any locked item
+     * in Lasso mode to reveal the Unlock pill immediately.
+     */
+    fun hitTestStrokeAtPoint(
+        strokes: List<InkStroke>,
+        x: Float,
+        y: Float,
+        hitRadius: Float = 22f,
+    ): String? {
+        val box = RectBounds(x - hitRadius, y - hitRadius, x + hitRadius, y + hitRadius)
+        // Prefer topmost (last drawn) stroke
+        for (i in strokes.lastIndex downTo 0) {
+            val s = strokes[i]
+            if (!s.bounds.intersects(box)) continue
+            val r = hitRadius + s.size * 0.5f
+            val pts = s.points
+            if (pts.size == 1 && hypot(pts[0].x - x, pts[0].y - y) <= r) return s.id
+            for (k in 1 until pts.size) {
+                if (pointToSegmentDistance(x, y, pts[k - 1].x, pts[k - 1].y, pts[k].x, pts[k].y) <= r) {
+                    return s.id
+                }
+            }
+        }
+        return null
     }
 
     fun transformStroke(
@@ -466,10 +522,6 @@ object LassoEngine {
         )
     }
 
-    /**
-     * Estimates the dominant tilt angle of selected handwritten strokes via least-squares baseline
-     * regression and rotates them to level horizontal alignment.
-     */
     fun straightenHandwriting(strokes: List<InkStroke>): List<InkStroke> {
         if (strokes.isEmpty()) return strokes
         val allPoints = strokes.flatMap { it.points }
@@ -490,7 +542,6 @@ object LassoEngine {
 
         val slope = covXY / varX
         val angleRad = atan2(slope, 1.0)
-        // Guard against rotating near-vertical drawings excessively
         if (abs(Math.toDegrees(angleRad)) > 35.0) return strokes
 
         return strokes.map { stroke ->
@@ -522,20 +573,26 @@ object LassoEngine {
 }
 
 /**
- * Vertical Insert Space tool: shifts all ink, study tapes, and text boxes below [cutY] by [deltaY].
+ * Vertical Insert Space tool: shifts all ink, study tapes, text boxes, tables, and images below [cutY].
  */
 object InsertSpaceEngine {
 
     fun applyVerticalSpace(page: NotePage, cutY: Float, deltaY: Float): NotePage {
         if (abs(deltaY) < 1f) return page
         val updatedStrokes = page.strokes.map { stroke ->
-            if (stroke.bounds.top >= cutY) stroke.shifted(0f, deltaY) else stroke
+            if (!stroke.isLocked && stroke.bounds.top >= cutY) stroke.shifted(0f, deltaY) else stroke
         }
         val updatedTapes = page.studyTapes.map { tape ->
             if (tape.y >= cutY) tape.copy(y = (tape.y + deltaY).coerceAtLeast(0f)) else tape
         }
         val updatedTexts = page.textBoxes.map { box ->
-            if (box.y >= cutY) box.copy(y = (box.y + deltaY).coerceAtLeast(0f)) else box
+            if (!box.isLocked && box.y >= cutY) box.copy(y = (box.y + deltaY).coerceAtLeast(0f)) else box
+        }
+        val updatedTables = page.tables.map { table ->
+            if (!table.isLocked && table.y >= cutY) table.copy(y = (table.y + deltaY).coerceAtLeast(0f)) else table
+        }
+        val updatedImages = page.images.map { img ->
+            if (!img.isLocked && img.y >= cutY) img.copy(y = (img.y + deltaY).coerceAtLeast(0f)) else img
         }
         val newHeight = (page.height + deltaY).coerceAtLeast(400f)
         return page.copy(
@@ -543,12 +600,16 @@ object InsertSpaceEngine {
             strokes = updatedStrokes,
             studyTapes = updatedTapes,
             textBoxes = updatedTexts,
+            tables = updatedTables,
+            images = updatedImages,
         )
     }
 }
 
 /**
- * Interactive Ruler state and snap projection (Straight Edge / Protractor / Set Square).
+ * Interactive Ruler state with exact body hit-testing (so touches outside the ruler body and ALL
+ * stylus strokes pass cleanly to the ink canvas!) and full edge-snap support for Straight Edge,
+ * Protractor 180°/360°, and 30°/60° & 45° Set Squares.
  */
 data class RulerState(
     val visible: Boolean = false,
@@ -556,70 +617,278 @@ data class RulerState(
     val centerX: Float = 500f,
     val centerY: Float = 450f,
     val angleDegrees: Float = 0f,
-    val length: Float = 680f,
-    val thickness: Float = 96f,
+    val length: Float = 720f,
+    val thickness: Float = 104f,
 ) {
     /**
-     * If point (x, y) is close to the ruler's drawing edge, returns the snapped point on the edge.
+     * Returns true ONLY when (x, y) lies inside the ruler's interactive body (inset from outer
+     * drawing edges so drawing right along the ruler edge NEVER accidentally drags the ruler!).
      */
-    fun snapPointIfNearEdge(x: Float, y: Float, snapThreshold: Float = 32f): Pair<Float, Float>? {
+    fun containsBodyPoint(x: Float, y: Float, edgeMargin: Float = 10f): Boolean {
+        if (!visible) return false
+        val (localX, localY) = toLocal(x, y)
+        return when (mode) {
+            RulerMode.STRAIGHT_EDGE -> {
+                val halfLen = (length * 0.5f - edgeMargin).coerceAtLeast(24f)
+                val halfThick = (thickness * 0.5f - edgeMargin).coerceAtLeast(18f)
+                abs(localX) <= halfLen && abs(localY) <= halfThick
+            }
+            RulerMode.PROTRACTOR_180, RulerMode.PROTRACTOR_360 -> {
+                val r = (length * 0.35f - edgeMargin).coerceAtLeast(24f)
+                val dist = hypot(localX, localY)
+                dist <= r && (mode == RulerMode.PROTRACTOR_360 || localY <= 8f)
+            }
+            RulerMode.TRIANGLE_30_60, RulerMode.TRIANGLE_45 -> {
+                val (a, b, c) = triangleVerticesLocal()
+                pointInTriangle(localX, localY, a.first, a.second, b.first, b.second, c.first, c.second)
+            }
+        }
+    }
+
+    /**
+     * If point (x, y) is close to ANY drawing edge of the active ruler, projects it precisely onto that edge.
+     */
+    fun snapPointIfNearEdge(x: Float, y: Float, snapThreshold: Float = 34f): Pair<Float, Float>? {
         if (!visible) return null
         val rad = Math.toRadians(angleDegrees.toDouble())
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
+        val (localX, localY) = toLocal(x, y)
 
-        // Transform into ruler-local coordinates
+        when (mode) {
+            RulerMode.PROTRACTOR_180, RulerMode.PROTRACTOR_360 -> {
+                val radius = length * 0.35f
+                val distFromArc = abs(hypot(localX, localY) - radius)
+                if (distFromArc <= snapThreshold && (mode == RulerMode.PROTRACTOR_360 || localY <= 12f)) {
+                    val theta = atan2(localY.toDouble(), localX.toDouble())
+                    val clampedTheta = if (mode == RulerMode.PROTRACTOR_180 && theta > 0.0) {
+                        if (theta < PI * 0.5) 0.0 else -PI
+                    } else {
+                        theta
+                    }
+                    return toWorld((radius * cos(clampedTheta)).toFloat(), (radius * sin(clampedTheta)).toFloat(), cosA, sinA)
+                }
+                // Also snap along the flat bottom baseline of 180° protractor
+                if (mode == RulerMode.PROTRACTOR_180 && abs(localY) <= snapThreshold && abs(localX) <= radius + 16f) {
+                    return toWorld(localX.coerceIn(-radius, radius), 0f, cosA, sinA)
+                }
+                return null
+            }
+
+            RulerMode.TRIANGLE_30_60, RulerMode.TRIANGLE_45 -> {
+                val (a, b, c) = triangleVerticesLocal()
+                val edges = listOf(a to b, b to c, c to a)
+                var bestDist = Float.POSITIVE_INFINITY
+                var bestLocal: Pair<Float, Float>? = null
+                for ((p1, p2) in edges) {
+                    val proj = projectPointOntoSegment(localX, localY, p1.first, p1.second, p2.first, p2.second)
+                    val d = hypot(localX - proj.first, localY - proj.second)
+                    if (d < bestDist) {
+                        bestDist = d
+                        bestLocal = proj
+                    }
+                }
+                return if (bestDist <= snapThreshold && bestLocal != null) {
+                    toWorld(bestLocal.first, bestLocal.second, cosA, sinA)
+                } else {
+                    null
+                }
+            }
+
+            RulerMode.STRAIGHT_EDGE -> {
+                val halfLen = length * 0.5f
+                val halfThick = thickness * 0.5f
+                if (localX !in (-halfLen - 24f)..(halfLen + 24f)) return null
+                val distTop = abs(localY + halfThick)
+                val distBottom = abs(localY - halfThick)
+                return when {
+                    distTop <= snapThreshold && distTop <= distBottom ->
+                        toWorld(localX.coerceIn(-halfLen, halfLen), -halfThick, cosA, sinA)
+                    distBottom <= snapThreshold ->
+                        toWorld(localX.coerceIn(-halfLen, halfLen), halfThick, cosA, sinA)
+                    else -> null
+                }
+            }
+        }
+    }
+
+    fun triangleVerticesLocal(): Triple<Pair<Float, Float>, Pair<Float, Float>, Pair<Float, Float>> {
+        val base = length * 0.56f
+        val height = if (mode == RulerMode.TRIANGLE_45) base else base * 0.57735f
+        val bl = (-base * 0.5f) to (height * 0.5f)
+        val br = (base * 0.5f) to (height * 0.5f)
+        val tl = (-base * 0.5f) to (-height * 0.5f)
+        return Triple(bl, br, tl)
+    }
+
+    private fun toLocal(x: Float, y: Float): Pair<Float, Float> {
+        val rad = Math.toRadians(angleDegrees.toDouble())
+        val cosA = cos(rad).toFloat()
+        val sinA = sin(rad).toFloat()
         val dx = x - centerX
         val dy = y - centerY
-        val localX = dx * cosA + dy * sinA
-        val localY = -dx * sinA + dy * cosA
-
-        if (mode == RulerMode.PROTRACTOR_180 || mode == RulerMode.PROTRACTOR_360) {
-            val radius = length * 0.35f
-            val distFromArc = abs(hypot(localX, localY) - radius)
-            if (distFromArc <= snapThreshold && (mode == RulerMode.PROTRACTOR_360 || localY <= 0f)) {
-                val theta = atan2(localY.toDouble(), localX.toDouble())
-                val snappedLocalX = (radius * cos(theta)).toFloat()
-                val snappedLocalY = (radius * sin(theta)).toFloat()
-                return toWorld(snappedLocalX, snappedLocalY, cosA, sinA)
-            }
-            return null
-        }
-
-        val halfLen = length * 0.5f
-        val halfThick = thickness * 0.5f
-        if (localX !in (-halfLen - 20f)..(halfLen + 20f)) return null
-
-        val distTop = abs(localY + halfThick)
-        val distBottom = abs(localY - halfThick)
-        return when {
-            distTop <= snapThreshold -> toWorld(localX.coerceIn(-halfLen, halfLen), -halfThick, cosA, sinA)
-            distBottom <= snapThreshold -> toWorld(localX.coerceIn(-halfLen, halfLen), halfThick, cosA, sinA)
-            else -> null
-        }
+        return (dx * cosA + dy * sinA) to (-dx * sinA + dy * cosA)
     }
 
-    private fun toWorld(lx: Float, ly: Float, cosA: Float, sinA: Float): Pair<Float, Float> {
-        val wx = lx * cosA - ly * sinA + centerX
-        val wy = lx * sinA + ly * cosA + centerY
-        return wx to wy
-    }
-}
+    private fun toWorld(lx: Float, ly: Float, cosA: Float, sinA: Float): Pair<Float, Float> =
+        (lx * cosA - ly * sinA + centerX) to (lx * sinA + ly * cosA + centerY)
 
-fun pointToSegmentDistance(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
-    val dx = bx - ax
-    val dy = by - ay
-    val lenSq = dx * dx + dy * dy
-    if (lenSq < 1e-6f) return hypot(px - ax, py - ay)
-    val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
-    val projX = ax + t * dx
-    val projY = ay + t * dy
-    return hypot(px - projX, py - projY)
+    companion object {
+        fun snapAngleIfNearMajor(rawDegrees: Float, tolerance: Float = 2.0f): Float {
+            val normalized = ((rawDegrees % 360f) + 360f) % 360f
+            val nearest15 = (normalized / 15f).roundToInt() * 15f
+            return if (abs(normalized - nearest15) <= tolerance) nearest15 % 360f else normalized
+        }
+    }
 }
 
 /**
- * Pure-Kotlin viewport camera transform controller handling zoom clamping and
- * exact page-space <-> view-space coordinate round-trips.
+ * Multi-page continuous document layout engine supporting seamless vertical scrolling,
+ * horizontal page flow, and infinite canvas.
+ */
+data class PagePlacement(
+    val pageIndex: Int,
+    val bounds: RectBounds,
+)
+
+class MultiPageLayout(
+    val pages: List<NotePage>,
+    val canvasMode: CanvasMode,
+    val pageGap: Float = 44f,
+) {
+    val placements: List<PagePlacement>
+    val totalBounds: RectBounds
+
+    init {
+        val list = ArrayList<PagePlacement>(pages.size)
+        if (pages.isEmpty()) {
+            placements = emptyList()
+            totalBounds = RectBounds(0f, 0f, 1000f, 1414f)
+        } else {
+            val maxW = pages.maxOf { it.width }
+            val maxH = pages.maxOf { it.height }
+            when (canvasMode) {
+                CanvasMode.PAGED_VERTICAL -> {
+                    var cursorY = 0f
+                    for ((i, page) in pages.withIndex()) {
+                        val ox = (maxW - page.width) * 0.5f
+                        list.add(PagePlacement(i, RectBounds(ox, cursorY, ox + page.width, cursorY + page.height)))
+                        cursorY += page.height + pageGap
+                    }
+                    placements = list
+                    totalBounds = RectBounds(0f, 0f, maxW, (cursorY - pageGap).coerceAtLeast(maxH))
+                }
+                CanvasMode.PAGED_HORIZONTAL -> {
+                    var cursorX = 0f
+                    for ((i, page) in pages.withIndex()) {
+                        val oy = (maxH - page.height) * 0.5f
+                        list.add(PagePlacement(i, RectBounds(cursorX, oy, cursorX + page.width, oy + page.height)))
+                        cursorX += page.width + pageGap
+                    }
+                    placements = list
+                    totalBounds = RectBounds(0f, 0f, (cursorX - pageGap).coerceAtLeast(maxW), maxH)
+                }
+                CanvasMode.INFINITE -> {
+                    val p0 = pages.first()
+                    list.add(PagePlacement(0, RectBounds(0f, 0f, p0.width, p0.height)))
+                    placements = list
+                    totalBounds = RectBounds(0f, 0f, p0.width, p0.height)
+                }
+            }
+        }
+    }
+
+    fun placementOf(pageIndex: Int): PagePlacement =
+        placements.getOrElse(pageIndex) { placements.firstOrNull() ?: PagePlacement(0, RectBounds(0f, 0f, 1000f, 1414f)) }
+
+    /**
+     * Maps a global document point to (pageIndex, localPageX, localPageY).
+     */
+    fun hitTestPage(docX: Float, docY: Float): Triple<Int, Float, Float> {
+        if (placements.isEmpty()) return Triple(0, docX, docY)
+        placements.firstOrNull { it.bounds.contains(docX, docY) }?.let { hit ->
+            return Triple(hit.pageIndex, docX - hit.bounds.left, docY - hit.bounds.top)
+        }
+        // Nearest page fallback (e.g. touching slightly in page gap/margin)
+        val nearest = placements.minByOrNull { p ->
+            val clampedX = docX.coerceIn(p.bounds.left, p.bounds.right)
+            val clampedY = docY.coerceIn(p.bounds.top, p.bounds.bottom)
+            hypot(docX - clampedX, docY - clampedY)
+        } ?: placements.first()
+        return Triple(nearest.pageIndex, docX - nearest.bounds.left, docY - nearest.bounds.top)
+    }
+
+    fun activePageForCenter(docCenterX: Float, docCenterY: Float): Int {
+        if (placements.isEmpty()) return 0
+        return placements.minByOrNull { p ->
+            when (canvasMode) {
+                CanvasMode.PAGED_HORIZONTAL -> abs(docCenterX - p.bounds.centerX)
+                else -> abs(docCenterY - p.bounds.centerY)
+            }
+        }?.pageIndex ?: 0
+    }
+
+    fun visiblePlacements(visibleDocRect: RectBounds): List<PagePlacement> =
+        placements.filter { it.bounds.intersects(visibleDocRect) }
+
+    fun addPageFooterRect(): RectBounds? {
+        if (canvasMode == CanvasMode.INFINITE || placements.isEmpty()) return null
+        val last = placements.last().bounds
+        return when (canvasMode) {
+            CanvasMode.PAGED_VERTICAL -> RectBounds(
+                left = last.centerX - 180f,
+                top = last.bottom + pageGap + 12f,
+                right = last.centerX + 180f,
+                bottom = last.bottom + pageGap + 88f,
+            )
+            CanvasMode.PAGED_HORIZONTAL -> RectBounds(
+                left = last.right + pageGap + 12f,
+                top = last.centerY - 90f,
+                right = last.right + pageGap + 192f,
+                bottom = last.centerY + 90f,
+            )
+            CanvasMode.INFINITE -> null
+        }
+    }
+}
+
+fun projectPointOntoSegment(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Pair<Float, Float> {
+    val dx = bx - ax
+    val dy = by - ay
+    val lenSq = dx * dx + dy * dy
+    if (lenSq < 1e-6f) return ax to ay
+    val t = (((px - ax) * dx + (py - ay) * dy) / lenSq).coerceIn(0f, 1f)
+    return (ax + t * dx) to (ay + t * dy)
+}
+
+fun pointToSegmentDistance(px: Float, py: Float, ax: Float, ay: Float, bx: Float, by: Float): Float {
+    val (projX, projY) = projectPointOntoSegment(px, py, ax, ay, bx, by)
+    return hypot(px - projX, py - projY)
+}
+
+private fun pointInTriangle(
+    px: Float,
+    py: Float,
+    ax: Float,
+    ay: Float,
+    bx: Float,
+    by: Float,
+    cx: Float,
+    cy: Float,
+): Boolean {
+    fun sign(x1: Float, y1: Float, x2: Float, y2: Float, x3: Float, y3: Float): Float =
+        (x1 - x3) * (y2 - y3) - (x2 - x3) * (y1 - y3)
+    val d1 = sign(px, py, ax, ay, bx, by)
+    val d2 = sign(px, py, bx, by, cx, cy)
+    val d3 = sign(px, py, cx, cy, ax, ay)
+    val hasNeg = (d1 < 0f) || (d2 < 0f) || (d3 < 0f)
+    val hasPos = (d1 > 0f) || (d2 > 0f) || (d3 > 0f)
+    return !(hasNeg && hasPos)
+}
+
+/**
+ * Pure-Kotlin viewport camera transform controller handling zoom clamping,
+ * continuous scroll bounds, and exact document-space <-> view-space round-trips.
  */
 class ViewportTransformController(
     val minScale: Float = 0.25f,
@@ -632,11 +901,32 @@ class ViewportTransformController(
     var offsetY: Float = 0f
         private set
 
-    fun fitPageToWidth(viewWidth: Float, pageWidth: Float, horizontalMargin: Float = 36f, topOffset: Float = 120f) {
+    fun fitPageToWidth(viewWidth: Float, pageWidth: Float, horizontalMargin: Float = 36f, topOffset: Float = 136f) {
         if (viewWidth <= 0f || pageWidth <= 0f) return
         scale = ((viewWidth - horizontalMargin * 2f) / pageWidth).coerceIn(0.3f, 2.5f)
         offsetX = (viewWidth - pageWidth * scale) * 0.5f
         offsetY = topOffset
+    }
+
+    fun setTransform(nextScale: Float, nextOffsetX: Float, nextOffsetY: Float) {
+        scale = nextScale.coerceIn(minScale, maxScale)
+        offsetX = nextOffsetX
+        offsetY = nextOffsetY
+    }
+
+    fun scrollToPage(
+        viewWidth: Float,
+        placement: PagePlacement,
+        topPadding: Float = 136f,
+    ) {
+        if (viewWidth <= 0f) return
+        val pageScaledW = placement.bounds.width * scale
+        offsetX = if (pageScaledW <= viewWidth) {
+            (viewWidth - pageScaledW) * 0.5f - placement.bounds.left * scale
+        } else {
+            24f - placement.bounds.left * scale
+        }
+        offsetY = topPadding - placement.bounds.top * scale
     }
 
     fun zoomAround(focusViewX: Float, focusViewY: Float, factor: Float) {
@@ -653,10 +943,72 @@ class ViewportTransformController(
         offsetY += dy
     }
 
+    fun clampToDocument(
+        viewWidth: Float,
+        viewHeight: Float,
+        docBounds: RectBounds,
+        topMarginPx: Float = 160f,
+    ) {
+        if (viewWidth <= 0f || viewHeight <= 0f) return
+        val scaledW = docBounds.width * scale
+        val scaledH = docBounds.height * scale
+        val marginX = viewWidth * 0.35f
+        val marginTop = topMarginPx.coerceAtLeast(80f)
+        val marginBottom = viewHeight * 0.45f
+
+        offsetX = if (scaledW <= viewWidth - 40f) {
+            // Gently allow slight lateral drift while keeping page accessible
+            offsetX.coerceIn(-scaledW + marginX, viewWidth - marginX)
+        } else {
+            offsetX.coerceIn(viewWidth - scaledW - 120f, 120f)
+        }
+        val minOffsetY = viewHeight - scaledH - marginBottom
+        val maxOffsetY = marginTop
+        offsetY = if (minOffsetY > maxOffsetY) {
+            offsetY.coerceIn(maxOffsetY - 120f, minOffsetY + 120f)
+        } else {
+            offsetY.coerceIn(minOffsetY, maxOffsetY)
+        }
+    }
+
     fun viewToPage(viewX: Float, viewY: Float): Pair<Float, Float> =
         ((viewX - offsetX) / scale) to ((viewY - offsetY) / scale)
 
     fun pageToView(pageX: Float, pageY: Float): Pair<Float, Float> =
         (pageX * scale + offsetX) to (pageY * scale + offsetY)
+
+    fun visibleDocumentRect(viewWidth: Float, viewHeight: Float, paddingPx: Float = 80f): RectBounds {
+        val (l, t) = viewToPage(-paddingPx, -paddingPx)
+        val (r, b) = viewToPage(viewWidth + paddingPx, viewHeight + paddingPx)
+        return RectBounds(l, t, r, b)
+    }
 }
 
+/**
+ * Detects Notewise-style "Circle-to-Lasso" while holding Pen:
+ * if a drawn path forms a reasonably large closed loop enclosing >= 1 existing stroke,
+ * returns the enclosed stroke IDs so the user can immediately manipulate them without switching tools!
+ */
+object CircleToLassoDetector {
+    fun findEnclosedStrokes(
+        rawPoints: List<StrokePoint>,
+        existingStrokes: List<InkStroke>,
+    ): Set<String> {
+        if (rawPoints.size < 10 || existingStrokes.isEmpty()) return emptySet()
+        val bounds = RectBounds.fromPoints(rawPoints)
+        val maxDim = max(bounds.width, bounds.height)
+        if (maxDim < 48f || min(bounds.width, bounds.height) < 24f) return emptySet()
+
+        // Ensure loop is approximately closed (start & end close relative to loop size)
+        val gap = hypot(rawPoints.last().x - rawPoints.first().x, rawPoints.last().y - rawPoints.first().y)
+        if (gap > maxDim * 0.45f) return emptySet()
+
+        var perimeter = 0f
+        for (i in 1 until rawPoints.size) {
+            perimeter += hypot(rawPoints[i].x - rawPoints[i - 1].x, rawPoints[i].y - rawPoints[i - 1].y)
+        }
+        if (perimeter < 150f) return emptySet()
+
+        return LassoEngine.selectStrokesSmart(existingStrokes, rawPoints, LassoMode.FREEFORM)
+    }
+}

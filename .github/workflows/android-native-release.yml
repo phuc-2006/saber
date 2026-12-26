@@ -60,21 +60,25 @@ jobs:
         run: |
           APK_FILE="Saber-Native-Android-${RELEASE_TAG}-debug.apk"
           cat <<'EOF' > release-notes.md
-          ## Saber 100% Native Android — Core Package Preview
+          ## Saber 100% Native Android — __RELEASE_TAG__
 
           Bản dựng **100% Native Android (Kotlin + Jetpack Compose Material 3 + Jetpack Ink 1.0)** không sử dụng Flutter.
 
           - **Cài đặt (Android 10+ / API 29+)**: Tải file APK đính kèm bên dưới (Package ID `com.saber.android.native`, cài song song hoàn toàn độc lập, **không ghi đè** bản Saber Flutter cũ).
-          - **Tính năng Core**: Giao diện Adaptive Light / Dark / True OLED Dark (`#000000`) & Dynamic Color, Floating Pill & Multi-Note Tabs, Engine bút ~4ms Jetpack Ink 1.0 + One-Euro + AGSL Pencil/Watercolor + Highlighter không chồng đậm, 13 mẫu giấy vector + Dark Auto-Invert, Hold-to-Draw, Scribble-to-Erase, Smart Eraser (Stroke & Pixel-Split), Lasso + làm thẳng chữ, Thước tương tác, Study Tape, Zoombox, Insert Space, Sticky Notes, tương thích `.sbn2` v19 & PDF.
-          - **Kiểm chứng tự động**: 22/22 unit/integration/Compose UI tests PASS, 0 lỗi Android Lint.
-          - **PR chi tiết**: https://github.com/phuc-2006/saber/pull/2
+          - **Nâng cấp nổi bật ở `v2.0.0-alpha03`**:
+            - **Phân biệt Bút cảm ứng & Tay chuẩn Tablet + Chống chạm lòng bàn tay thật**: Mặc định 1 ngón tay **Cuộn & Di chuyển màn hình (`Scroll & Pan`)** mượt có quán tính ngay cả khi đang chọn Bút; tì cổ tay/lòng bàn tay liên tục lên màn hình để viết nhiều chữ mà không hủy nét hay giật trang; chống chạm khi rê bút (`onHoverEvent`) + hiển thị con trỏ đầu bút; hỗ trợ nút sườn bút (nhấn giữ tẩy/lasso tạm thời, nhấn nhanh đổi công cụ) & đầu tẩy đuôi bút; 2 ngón luôn pan/zoom mượt ở mọi chế độ.
+            - **Giao diện 1 hàng tinh gọn chuẩn Notewise**: Giải phóng thêm >60dp diện tích trang giấy; tích hợp đầy đủ bảng **Bút cảm ứng & ngón tay**, menu **More (`•••`)**, menu **Chèn trang 4 vị trí (`+`)**, **Chuyển nhanh (`Quick Switcher`)**, **Sidebar tài liệu thu gọn**, **Tùy chỉnh thanh công cụ (`⚙️`)**, **Chế độ Chỉ đọc (`👁️`)**, thanh trượt trang mép phải và HUD góc dưới phải gọn gàng.
+            - **Nâng cấp Popover Bút & Tẩy**: Xem trước nét trên nền chấm bi, 3 thẻ đầu bút (`Fountain / Ballpoint / Brush`), **Vẽ vòng để khoanh vùng (`Circle-to-Lasso`)**, **Xóa đối tượng bị khóa (`Erase Locked Objects`)**, tự bỏ chọn tẩy sau khi nhấc bút & nút **Xóa trang hiện tại** (có Undo an toàn).
+            - **Kế thừa trọn vẹn `alpha02`**: Mực Vector GPU sắc nét tới 1000% zoom, `StrokeOptimizer`, Thước không chặn bút, Cuộn đa trang liên tục, Lasso mở khóa/co giãn/xoay, Bảng tương tác, Chèn ảnh, 16 mẫu giấy + 6 sắc giấy và Nhập Word (`.docx`) / PowerPoint (`.pptx`) 100% offline.
+          - **Kiểm chứng tự động**: **39/39 bài kiểm thử PASS** (gồm 10 luồng người dùng thật E2E & 6 kiểm thử UI/UX Skia Native), **0 lỗi Android Lint**.
           EOF
+          sed -i "s|__RELEASE_TAG__|${RELEASE_TAG}|g" release-notes.md
 
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             gh release upload "${RELEASE_TAG}" "${APK_FILE}" --clobber
           else
             gh release create "${RELEASE_TAG}" "${APK_FILE}" \
               --prerelease \
-              --title "Saber Native Android ${RELEASE_TAG} (Core Package)" \
+              --title "Saber Native Android ${RELEASE_TAG}" \
               --notes-file release-notes.md
           fi
