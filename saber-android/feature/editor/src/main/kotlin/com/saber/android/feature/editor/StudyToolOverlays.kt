@@ -954,7 +954,7 @@ fun PageOverviewSheet(
 }
 
 @Composable
-private fun RealPageMiniatureCanvas(page: NotePage, modifier: Modifier = Modifier) {
+internal fun RealPageMiniatureCanvas(page: NotePage, modifier: Modifier = Modifier) {
     Canvas(modifier = modifier) {
         val sx = size.width / page.width.coerceAtLeast(1f)
         val sy = size.height / page.height.coerceAtLeast(1f)

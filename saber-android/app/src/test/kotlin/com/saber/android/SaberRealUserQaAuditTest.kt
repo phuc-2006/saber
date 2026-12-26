@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.os.SystemClock
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -23,6 +24,7 @@ import com.saber.android.core.database.SaberDatabase
 import com.saber.android.core.designsystem.SaberTheme
 import com.saber.android.core.model.CanvasMode
 import com.saber.android.core.model.NotePage
+import com.saber.android.core.model.OneFingerMode
 import com.saber.android.core.model.PaperColorPreset
 import com.saber.android.core.model.PaperTemplate
 import com.saber.android.core.model.RulerMode
@@ -103,7 +105,7 @@ class SaberRealUserQaAuditTest {
             .build()
         val store = NoteDocumentStore(context)
         repository = NoteRepository(db.noteDao(), db.folderDao(), db.tagDao(), store)
-        prefsRepository = PreferencesRepository(context)
+        prefsRepository = PreferencesRepository.createIsolatedForTest(context.cacheDir)
         pdfManager = PdfDocumentManager(context)
         officeImporter = OfficeDocumentImporter(context)
     }
@@ -243,7 +245,10 @@ class SaberRealUserQaAuditTest {
         val drawnAngleDeg = Math.toDegrees(kotlin.math.atan2((pLast.y - pFirst.y).toDouble(), (pLast.x - pFirst.x).toDouble())).toFloat()
         assertEquals("Expected stroke drawn along 15° ruler edge to be straight at 15°", 15f, drawnAngleDeg, 2.5f)
 
-        // Also draw a freehand stroke below the ruler using a FINGER (proving finger outside ruler ALSO draws!)
+        // Also enable OneFingerMode.DRAW and draw a freehand stroke below the ruler using a FINGER
+        // (proving finger outside ruler ALSO draws when finger-drawing mode is chosen!)
+        vm.setOneFingerMode(OneFingerMode.DRAW)
+        composeRule.waitForIdle()
         val freeY = canvasView.offsetY + (ruler.centerY + 180f) * canvasView.scaleFactor
         val freeStartX = canvasView.offsetX + 200f * canvasView.scaleFactor
         dispatchTouchStrokeThroughRoot(
@@ -333,7 +338,7 @@ class SaberRealUserQaAuditTest {
         waitUntilSettled { vm.uiState.value.currentPage.strokes.size == 1 }
         val origX = vm.uiState.value.currentPage.strokes.single().points.first().x
 
-        // 2. Select via Lasso tool
+        // 2. Select via Lasso tool (using Stylus while OneFingerMode is Scroll!)
         composeRule.onNodeWithContentDescription("Lasso Select").performClick()
         waitUntilSettled { vm.uiState.value.toolConfig.activeTool == ToolType.LASSO }
 
@@ -343,7 +348,7 @@ class SaberRealUserQaAuditTest {
         val botV = canvasView.offsetY + 370f * canvasView.scaleFactor
         dispatchTouchStrokeThroughRoot(
             points = listOf(leftV to topV, rightV to topV, rightV to botV, leftV to botV, leftV to topV),
-            toolType = MotionEvent.TOOL_TYPE_FINGER,
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
         )
         waitUntilSettled { vm.uiState.value.selectedStrokeIds.size == 1 }
 
@@ -356,7 +361,7 @@ class SaberRealUserQaAuditTest {
         val midStrokeViewX = canvasView.offsetX + 350f * canvasView.scaleFactor
         dispatchTouchStrokeThroughRoot(
             points = listOf(midStrokeViewX to sy, midStrokeViewX to sy),
-            toolType = MotionEvent.TOOL_TYPE_FINGER,
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
         )
         waitUntilSettled { vm.uiState.value.selectedStrokeIds.size == 1 }
         assertTrue("Expected locked selection flag to be true", vm.uiState.value.selectedStrokesAllLocked)
@@ -536,6 +541,236 @@ class SaberRealUserQaAuditTest {
         saveWindowScreenshot("qa_08_imported_pptx_slides.png")
     }
 
+    @Test
+    @Config(qualifiers = "w1024dp-h700dp-xhdpi")
+    fun journey08_stylusDrawsWhileOneFingerScrollsWithPenToolActiveAndTwoFingersPanInDrawMode() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Stylus vs Finger Scroll QA",
+                canvasMode = CanvasMode.PAGED_VERTICAL,
+                paperTemplate = PaperTemplate.RULED,
+                pageCount = 3,
+            )
+        }
+        val vm = mountEditor(noteId, dark = false)
+        val canvasView = findInkCanvasView()!!
+        // Verify default OneFingerMode is SCROLL (Notewise default: 1 finger scrolls, stylus draws!)
+        assertEquals(OneFingerMode.SCROLL, vm.uiState.value.toolConfig.oneFingerMode)
+        assertEquals(ToolType.FOUNTAIN_PEN, vm.uiState.value.toolConfig.activeTool)
+
+        // 1. Stylus writes on Page 1 while Pen is active -> commits 1 stroke
+        val sStartX = canvasView.offsetX + 180f * canvasView.scaleFactor
+        val sStartY = canvasView.offsetY + 260f * canvasView.scaleFactor
+        dispatchTouchStrokeThroughRoot(
+            points = (0..14).map { i -> (sStartX + i * 16f) to (sStartY + sin(i * 0.4f) * 14f) },
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+        )
+        waitUntilSettled { vm.uiState.value.document.pages[0].strokes.size == 1 }
+
+        // 2. CRITICAL USER BUG FIX: WITHOUT leaving Pen tool, drag 1 FINGER upward -> scrolls to Page 2 with ZERO stray finger strokes!
+        val beforeOffsetY = canvasView.offsetY
+        val midX = canvasView.width * 0.5f
+        repeat(3) {
+            dispatchTouchStrokeThroughRoot(
+                points = (0..12).map { i -> midX to (canvasView.height * 0.78f - i * 36f) },
+                toolType = MotionEvent.TOOL_TYPE_FINGER,
+            )
+            composeRule.waitForIdle()
+            ShadowLooper.idleMainLooper()
+        }
+        assertTrue(
+            "Expected 1-finger drag while Pen is active to pan viewport vertically (before=$beforeOffsetY after=${canvasView.offsetY})",
+            canvasView.offsetY < beforeOffsetY - 400f,
+        )
+        assertTrue("Expected continuous scroll to advance past Page 1", vm.uiState.value.currentPageIndex >= 1)
+        assertEquals("Finger scroll MUST NOT leave any stray stroke on Page 1", 1, vm.uiState.value.document.pages[0].strokes.size)
+        assertEquals("Finger scroll MUST NOT leave any stray stroke on Page 2", 0, vm.uiState.value.document.pages[1].strokes.size)
+
+        // 3. Stylus immediately writes on Page 2!
+        val activePage = vm.uiState.value.currentPageIndex
+        dispatchTouchStrokeThroughRoot(
+            points = (0..14).map { i -> (midX - 100f + i * 14f) to (canvasView.height * 0.5f) },
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+        )
+        waitUntilSettled { vm.uiState.value.document.pages[activePage].strokes.size == 1 }
+
+        // 4. Even when user explicitly switches to OneFingerMode.DRAW (phone mode), 2 FINGERS STILL pan cleanly with ZERO stray strokes!
+        vm.setOneFingerMode(OneFingerMode.DRAW)
+        composeRule.waitForIdle()
+        val beforeTwoFingerY = canvasView.offsetY
+        dispatchTwoFingerPanThroughRoot(
+            start1 = (midX - 90f) to (canvasView.height * 0.65f),
+            start2 = (midX + 90f) to (canvasView.height * 0.65f),
+            deltaX = 0f,
+            deltaY = 260f,
+        )
+        assertTrue(
+            "Expected 2-finger pan in Draw mode to move viewport (before=$beforeTwoFingerY after=${canvasView.offsetY})",
+            canvasView.offsetY > beforeTwoFingerY + 140f,
+        )
+        assertEquals("2-finger pan MUST NOT create stray stroke", 1, vm.uiState.value.document.pages[activePage].strokes.size)
+    }
+
+    @Test
+    @Config(qualifiers = "w1024dp-h700dp-xhdpi")
+    fun journey09_palmRestingContinuouslyWhileStylusWritesHoverRejectsAndBarrelButtonErases() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Real Tablet Palm Rejection QA",
+                canvasMode = CanvasMode.PAGED_VERTICAL,
+                paperTemplate = PaperTemplate.COLLEGE_LTR,
+            )
+        }
+        val vm = mountEditor(noteId, dark = false)
+        val canvasView = findInkCanvasView()!!
+        val initialOffsetY = canvasView.offsetY
+        val initialScale = canvasView.scaleFactor
+
+        // 1. REAL TABLET PALM-RESTING SEQUENCE:
+        //    Palm lands FIRST (pointer 0 = FINGER) -> Stylus lands (pointer 1 = STYLUS) -> writes Letter 1 ->
+        //    Stylus lifts (ACTION_POINTER_UP) while palm STAYS resting -> palm jitters slightly ->
+        //    Stylus lands AGAIN (ACTION_POINTER_DOWN) while palm STILL rests -> writes Letter 2 -> lifts -> palm lifts!
+        val decor = composeRule.activity.window.decorView
+        val baseT = SystemClock.uptimeMillis()
+        val palmX = canvasView.offsetX + 580f * canvasView.scaleFactor
+        val palmY = canvasView.offsetY + 560f * canvasView.scaleFactor
+        val s1X = canvasView.offsetX + 200f * canvasView.scaleFactor
+        val s1Y = canvasView.offsetY + 260f * canvasView.scaleFactor
+        val s2X = canvasView.offsetX + 200f * canvasView.scaleFactor
+        val s2Y = canvasView.offsetY + 340f * canvasView.scaleFactor
+
+        composeRule.runOnUiThread {
+            // Palm touches glass first (pointerId=0, FINGER)
+            dispatchRawMultiEvent(decor, baseT, baseT, MotionEvent.ACTION_DOWN, listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, palmX to palmY)))
+            // Stylus touches down while palm is resting (pointerId=1, STYLUS -> ACTION_POINTER_DOWN index 1)
+            dispatchRawMultiEvent(
+                decor, baseT, baseT + 15L,
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, palmX to palmY), Triple(1, MotionEvent.TOOL_TYPE_STYLUS, s1X to s1Y)),
+            )
+            // Stylus writes Letter 1 while palm rests & drifts 10px
+            for (i in 1..12) {
+                dispatchRawMultiEvent(
+                    decor, baseT, baseT + 15L + i * 10L, MotionEvent.ACTION_MOVE,
+                    listOf(
+                        Triple(0, MotionEvent.TOOL_TYPE_FINGER, (palmX + i * 0.8f) to (palmY + i * 0.5f)),
+                        Triple(1, MotionEvent.TOOL_TYPE_STYLUS, (s1X + i * 16f) to s1Y),
+                    ),
+                )
+            }
+            // Stylus lifts (ACTION_POINTER_UP index 1) while palm STAYS resting!
+            dispatchRawMultiEvent(
+                decor, baseT, baseT + 150L,
+                MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (palmX + 10f) to (palmY + 6f)), Triple(1, MotionEvent.TOOL_TYPE_STYLUS, (s1X + 192f) to s1Y)),
+            )
+            // Resting palm drags 40px between letters -> MUST BE IGNORED (zero scroll jump!)
+            for (i in 1..4) {
+                dispatchRawMultiEvent(
+                    decor, baseT, baseT + 160L + i * 12L, MotionEvent.ACTION_MOVE,
+                    listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (palmX + 10f) to (palmY + 6f - i * 10f))),
+                )
+            }
+            // Stylus lands AGAIN for Letter 2 while palm STILL rests!
+            dispatchRawMultiEvent(
+                decor, baseT, baseT + 220L,
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (palmX + 10f) to (palmY - 34f)), Triple(1, MotionEvent.TOOL_TYPE_STYLUS, s2X to s2Y)),
+            )
+            for (i in 1..12) {
+                dispatchRawMultiEvent(
+                    decor, baseT, baseT + 220L + i * 10L, MotionEvent.ACTION_MOVE,
+                    listOf(
+                        Triple(0, MotionEvent.TOOL_TYPE_FINGER, (palmX + 10f) to (palmY - 34f)),
+                        Triple(1, MotionEvent.TOOL_TYPE_STYLUS, (s2X + i * 16f) to s2Y),
+                    ),
+                )
+            }
+            // Stylus lifts -> then palm lifts
+            dispatchRawMultiEvent(
+                decor, baseT, baseT + 360L,
+                MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (palmX + 10f) to (palmY - 34f)), Triple(1, MotionEvent.TOOL_TYPE_STYLUS, (s2X + 192f) to s2Y)),
+            )
+            dispatchRawMultiEvent(decor, baseT, baseT + 380L, MotionEvent.ACTION_UP, listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (palmX + 10f) to (palmY - 34f))))
+        }
+        waitUntilSettled { vm.uiState.value.currentPage.strokes.size == 2 }
+        assertEquals("Resting palm MUST NOT scroll viewport", initialOffsetY, canvasView.offsetY, 4f)
+        assertEquals("Resting palm MUST NOT zoom viewport", initialScale, canvasView.scaleFactor, 0.02f)
+
+        // 2. HOVER PALM REJECTION: Stylus hovers above glass -> accidental finger touch MUST be rejected!
+        composeRule.runOnUiThread {
+            val hoverEv = buildSinglePointerEvent(baseT + 500L, MotionEvent.ACTION_HOVER_MOVE, s1X, s1Y, MotionEvent.TOOL_TYPE_STYLUS, 0)
+            canvasView.dispatchGenericMotionEvent(hoverEv)
+            hoverEv.recycle()
+        }
+        composeRule.waitForIdle()
+        dispatchTouchStrokeThroughRoot(
+            points = (0..8).map { i -> palmX to (palmY - i * 24f) },
+            toolType = MotionEvent.TOOL_TYPE_FINGER,
+        )
+        assertEquals("Finger touch during active stylus hover MUST be rejected", initialOffsetY, canvasView.offsetY, 4f)
+
+        // Exit hover cleanly
+        composeRule.runOnUiThread {
+            val exitEv = buildSinglePointerEvent(baseT + 700L, MotionEvent.ACTION_HOVER_EXIT, s1X, s1Y, MotionEvent.TOOL_TYPE_STYLUS, 0)
+            canvasView.dispatchGenericMotionEvent(exitEv)
+            exitEv.recycle()
+        }
+        composeRule.waitForIdle()
+
+        // 3. STYLUS BARREL BUTTON HOLD-TO-ERASE: Holding BUTTON_STYLUS_PRIMARY over Letter 1 erases it while keeping Pen selected!
+        dispatchTouchStrokeThroughRoot(
+            points = (0..8).map { i -> (s1X + 40f + i * 12f) to s1Y },
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            buttonState = MotionEvent.BUTTON_STYLUS_PRIMARY,
+        )
+        waitUntilSettled { vm.uiState.value.currentPage.strokes.size == 1 }
+        assertEquals("Pen tool MUST stay active after barrel-button temporary erase", ToolType.FOUNTAIN_PEN, vm.uiState.value.toolConfig.activeTool)
+    }
+
+    @Test
+    @Config(qualifiers = "w1024dp-h700dp-xhdpi")
+    fun journey10_notewiseSingleRowChromeStylusSettingsMoreMenuAndEraserPopover() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Đề cuối kỳ ĐTS 2024.2",
+                canvasMode = CanvasMode.PAGED_VERTICAL,
+                paperTemplate = PaperTemplate.RULED,
+                pageCount = 2,
+            )
+        }
+        val vm = mountEditor(noteId, dark = false)
+
+        // 1. Open Notewise-style "Stylus & Finger" modal directly from toolbar
+        composeRule.onNodeWithContentDescription("Stylus & Finger Settings").performClick()
+        waitUntilSettled { vm.uiState.value.activePopover == EditorPopover.STYLUS_SETTINGS }
+        composeRule.onNodeWithText("Stylus & Finger").assertIsDisplayed()
+        composeRule.onNodeWithText("Scroll & Pan").assertIsDisplayed()
+        composeRule.onNodeWithText("Palm Rejection").assertIsDisplayed()
+        saveWindowScreenshot("qa_09_notewise_stylus_and_finger_modal.png")
+
+        // 2. Open Notewise-style rich More Menu (•••)
+        composeRule.onNodeWithContentDescription("More Options").performClick()
+        waitUntilSettled { vm.uiState.value.activePopover == EditorPopover.MORE_MENU }
+        composeRule.onNodeWithText("Đề cuối kỳ ĐTS 2024.2").assertIsDisplayed()
+        composeRule.onNodeWithText("Customize Toolbar").assertIsDisplayed()
+        saveWindowScreenshot("qa_10_notewise_more_menu_and_single_row.png")
+
+        // 3. Open upgraded Notewise-style Eraser Popover (with Erase Locked Objects & Clear Current Page)
+        composeRule.onNodeWithContentDescription("Eraser").performClick()
+        composeRule.onNodeWithContentDescription("Eraser").performClick()
+        waitUntilSettled { vm.uiState.value.activePopover == EditorPopover.ERASER_SETTINGS }
+        composeRule.onNodeWithText("Erase Locked Objects").assertIsDisplayed()
+        composeRule.onNodeWithText("Clear Current Page").assertIsDisplayed()
+        saveWindowScreenshot("qa_11_notewise_eraser_popover.png")
+
+        // 4. Verify Read-Only Eye toggle locks editing cleanly
+        composeRule.onNodeWithContentDescription("Read-Only Mode").performClick()
+        waitUntilSettled { vm.uiState.value.isReadOnly }
+        composeRule.onNodeWithText("Đề cuối kỳ ĐTS 2024.2 • Read-Only").assertIsDisplayed()
+    }
+
     // ---- Helpers ----
 
     private fun mountEditor(noteId: String, dark: Boolean): EditorViewModel {
@@ -575,6 +810,7 @@ class SaberRealUserQaAuditTest {
     private fun dispatchTouchStrokeThroughRoot(
         points: List<Pair<Float, Float>>,
         toolType: Int = MotionEvent.TOOL_TYPE_STYLUS,
+        buttonState: Int = 0,
     ) {
         if (points.isEmpty()) return
         val decor = composeRule.activity.window.decorView
@@ -586,35 +822,15 @@ class SaberRealUserQaAuditTest {
                     idx == points.lastIndex -> MotionEvent.ACTION_UP
                     else -> MotionEvent.ACTION_MOVE
                 }
-                val props = arrayOf(
-                    MotionEvent.PointerProperties().apply {
-                        id = 0
-                        this.toolType = toolType
-                    },
-                )
-                val coords = arrayOf(
-                    MotionEvent.PointerCoords().apply {
-                        this.x = x
-                        this.y = y
-                        pressure = if (toolType == MotionEvent.TOOL_TYPE_STYLUS) 0.55f + (idx % 5) * 0.08f else 1.0f
-                        size = 0.2f
-                    },
-                )
-                val ev = MotionEvent.obtain(
-                    downTime,
-                    downTime + idx * 12L,
-                    action,
-                    1,
-                    props,
-                    coords,
-                    0,
-                    0,
-                    1f,
-                    1f,
-                    0,
-                    0,
-                    0,
-                    0,
+                val ev = buildSinglePointerEvent(
+                    timeMs = downTime + idx * 12L,
+                    action = action,
+                    x = x,
+                    y = y,
+                    toolType = toolType,
+                    buttonState = buttonState,
+                    downTime = downTime,
+                    pressure = if (toolType == MotionEvent.TOOL_TYPE_STYLUS) 0.55f + (idx % 5) * 0.08f else 1.0f,
                 )
                 decor.dispatchTouchEvent(ev)
                 ev.recycle()
@@ -622,6 +838,106 @@ class SaberRealUserQaAuditTest {
         }
         composeRule.waitForIdle()
         ShadowLooper.idleMainLooper()
+    }
+
+    private fun dispatchTwoFingerPanThroughRoot(
+        start1: Pair<Float, Float>,
+        start2: Pair<Float, Float>,
+        deltaX: Float,
+        deltaY: Float,
+    ) {
+        val decor = composeRule.activity.window.decorView
+        val downTime = SystemClock.uptimeMillis()
+        composeRule.runOnUiThread {
+            dispatchRawMultiEvent(decor, downTime, downTime, MotionEvent.ACTION_DOWN, listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, start1)))
+            dispatchRawMultiEvent(
+                decor, downTime, downTime + 15L,
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, start1), Triple(1, MotionEvent.TOOL_TYPE_FINGER, start2)),
+            )
+            for (i in 1..10) {
+                val frac = i / 10f
+                dispatchRawMultiEvent(
+                    decor, downTime, downTime + 15L + i * 14L, MotionEvent.ACTION_MOVE,
+                    listOf(
+                        Triple(0, MotionEvent.TOOL_TYPE_FINGER, (start1.first + deltaX * frac) to (start1.second + deltaY * frac)),
+                        Triple(1, MotionEvent.TOOL_TYPE_FINGER, (start2.first + deltaX * frac) to (start2.second + deltaY * frac)),
+                    ),
+                )
+            }
+            dispatchRawMultiEvent(
+                decor, downTime, downTime + 180L,
+                MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(
+                    Triple(0, MotionEvent.TOOL_TYPE_FINGER, (start1.first + deltaX) to (start1.second + deltaY)),
+                    Triple(1, MotionEvent.TOOL_TYPE_FINGER, (start2.first + deltaX) to (start2.second + deltaY)),
+                ),
+            )
+            dispatchRawMultiEvent(
+                decor, downTime, downTime + 195L, MotionEvent.ACTION_UP,
+                listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (start1.first + deltaX) to (start1.second + deltaY))),
+            )
+        }
+        composeRule.waitForIdle()
+        ShadowLooper.idleMainLooper()
+    }
+
+    private fun dispatchRawMultiEvent(
+        target: View,
+        downTime: Long,
+        eventTime: Long,
+        action: Int,
+        pointers: List<Triple<Int, Int, Pair<Float, Float>>>,
+    ) {
+        val props = pointers.map { (id, tool, _) ->
+            MotionEvent.PointerProperties().apply {
+                this.id = id
+                this.toolType = tool
+            }
+        }.toTypedArray()
+        val coords = pointers.map { (_, tool, xy) ->
+            MotionEvent.PointerCoords().apply {
+                x = xy.first
+                y = xy.second
+                pressure = if (tool == MotionEvent.TOOL_TYPE_STYLUS) 0.65f else 1.0f
+                size = 0.25f
+            }
+        }.toTypedArray()
+        val ev = MotionEvent.obtain(downTime, eventTime, action, pointers.size, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+        target.dispatchTouchEvent(ev)
+        ev.recycle()
+    }
+
+    private fun buildSinglePointerEvent(
+        timeMs: Long,
+        action: Int,
+        x: Float,
+        y: Float,
+        toolType: Int,
+        buttonState: Int,
+        downTime: Long = timeMs,
+        pressure: Float = 0.65f,
+    ): MotionEvent {
+        val props = arrayOf(
+            MotionEvent.PointerProperties().apply {
+                id = 0
+                this.toolType = toolType
+            },
+        )
+        val coords = arrayOf(
+            MotionEvent.PointerCoords().apply {
+                this.x = x
+                this.y = y
+                this.pressure = pressure
+                size = 0.2f
+            },
+        )
+        val source = if (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER) {
+            InputDevice.SOURCE_STYLUS
+        } else {
+            InputDevice.SOURCE_TOUCHSCREEN
+        }
+        return MotionEvent.obtain(downTime, timeMs, action, 1, props, coords, 0, buttonState, 1f, 1f, 0, 0, source, 0)
     }
 
     private fun waitUntilSettled(timeoutMs: Long = 8_000L, condition: () -> Boolean) {

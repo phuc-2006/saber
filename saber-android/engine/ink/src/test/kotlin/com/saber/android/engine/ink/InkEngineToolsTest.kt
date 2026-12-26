@@ -409,6 +409,47 @@ class InkEngineToolsTest {
         assertEquals(300f, hly, 0.1f)
     }
 
+    @Test
+    fun smartEraserRespectsEraseLockedToggleAndCircleToLassoDetectsLoopsOnly() {
+        val locked = makeStroke("locked", listOf(StrokePoint(200f, 200f), StrokePoint(260f, 200f)), isLocked = true)
+        val protectedRes = SmartEraser.eraseAt(
+            strokes = listOf(locked),
+            eraserX = 230f,
+            eraserY = 200f,
+            eraserRadius = 24f,
+            mode = EraserMode.STROKE,
+            filter = EraserFilter(eraseLocked = false),
+        )
+        assertFalse(protectedRes.changed)
+        assertEquals(1, protectedRes.remainingStrokes.size)
+
+        val unlockedRes = SmartEraser.eraseAt(
+            strokes = listOf(locked),
+            eraserX = 230f,
+            eraserY = 200f,
+            eraserRadius = 24f,
+            mode = EraserMode.STROKE,
+            filter = EraserFilter(eraseLocked = true),
+        )
+        assertTrue(unlockedRes.changed)
+        assertTrue(unlockedRes.remainingStrokes.isEmpty())
+
+        // Circle-to-Lasso: large closed loop around existing stroke triggers selection
+        val existing = makeStroke("formula", listOf(StrokePoint(280f, 300f), StrokePoint(340f, 300f)))
+        val bigLoop = (0..28).map { i ->
+            val a = 2.0 * PI * i / 28.0
+            StrokePoint(x = (310.0 + 70.0 * cos(a)).toFloat(), y = (300.0 + 55.0 * sin(a)).toFloat())
+        }
+        assertEquals(setOf("formula"), CircleToLassoDetector.findEnclosedStrokes(bigLoop, listOf(existing)))
+
+        // Small handwritten letter 'o' MUST NOT trigger Circle-to-Lasso
+        val tinyO = (0..16).map { i ->
+            val a = 2.0 * PI * i / 16.0
+            StrokePoint(x = (310.0 + 10.0 * cos(a)).toFloat(), y = (300.0 + 10.0 * sin(a)).toFloat())
+        }
+        assertTrue(CircleToLassoDetector.findEnclosedStrokes(tinyO, listOf(existing)).isEmpty())
+    }
+
     private fun makeStroke(
         id: String,
         points: List<StrokePoint>,

@@ -9,15 +9,19 @@ import com.saber.android.core.database.PreferencesRepository
 import com.saber.android.core.model.CanvasMode
 import com.saber.android.core.model.FloatingTextBox
 import com.saber.android.core.model.InkStroke
+import com.saber.android.core.model.InsertPagePosition
 import com.saber.android.core.model.NoteDocument
 import com.saber.android.core.model.NotePage
+import com.saber.android.core.model.NoteSummary
 import com.saber.android.core.model.NoteTable
+import com.saber.android.core.model.OneFingerMode
 import com.saber.android.core.model.PageImageItem
 import com.saber.android.core.model.PaperTemplate
 import com.saber.android.core.model.RectBounds
 import com.saber.android.core.model.RulerMode
 import com.saber.android.core.model.StrokePoint
 import com.saber.android.core.model.StudyTapeItem
+import com.saber.android.core.model.StylusButtonAction
 import com.saber.android.core.model.ToolConfiguration
 import com.saber.android.core.model.ToolType
 import com.saber.android.core.model.ToolboxDockPosition
@@ -55,6 +59,11 @@ enum class EditorPopover {
     COLOR_PALETTE,
     PAGE_SETTINGS,
     EXPORT_MENU,
+    INSERT_MENU,
+    QUICK_SWITCHER,
+    MORE_MENU,
+    STYLUS_SETTINGS,
+    CUSTOMIZE_TOOLBAR,
 }
 
 data class OpenNoteTab(
@@ -67,6 +76,13 @@ data class EditorUiState(
     val isLoaded: Boolean = false,
     val currentPageIndex: Int = 0,
     val openTabs: List<OpenNoteTab> = emptyList(),
+    val recentNotes: List<NoteSummary> = emptyList(),
+    val isFavorite: Boolean = false,
+    val isReadOnly: Boolean = false,
+    val isToolbarCollapsed: Boolean = false,
+    val showSidebar: Boolean = false,
+    val insertPagePosition: InsertPagePosition = InsertPagePosition.AFTER_CURRENT,
+    val stylusDetected: Boolean = false,
     val toolConfig: ToolConfiguration = ToolConfiguration(),
     val dockPosition: ToolboxDockPosition = ToolboxDockPosition.TOP,
     val activePopover: EditorPopover = EditorPopover.NONE,
@@ -132,6 +148,8 @@ class EditorViewModel @Inject constructor(
             flushPendingSave()
             val prefs = preferencesRepository.preferences.first()
             val doc = repository.loadDocument(noteId)
+            val allRecent = runCatching { repository.observeActiveNotes().first() }.getOrDefault(emptyList())
+            val isFav = allRecent.firstOrNull { it.id == noteId }?.isFavorite ?: false
             undoStack.clear()
             redoStack.clear()
 
@@ -150,6 +168,8 @@ class EditorViewModel @Inject constructor(
                     currentPageIndex = pageIndex,
                     selectedPageIndex = pageIndex,
                     openTabs = tabs,
+                    recentNotes = allRecent.take(12),
+                    isFavorite = isFav,
                     dockPosition = prefs.toolboxDockPosition,
                     twoFingerUndoEnabled = prefs.twoFingerUndoEnabled,
                     selectedStrokeIds = emptySet(),
@@ -159,11 +179,21 @@ class EditorViewModel @Inject constructor(
                     canUndo = false,
                     canRedo = false,
                     toolConfig = state.toolConfig.copy(
-                        fingerDrawingEnabled = prefs.fingerDrawingEnabled,
+                        oneFingerMode = prefs.oneFingerMode,
+                        autoDetectStylus = prefs.autoDetectStylus,
+                        palmRejectionEnabled = prefs.palmRejectionEnabled,
+                        stylusHoverCursorEnabled = prefs.stylusHoverCursorEnabled,
+                        fastLatencyMode = prefs.fastLatencyMode,
+                        stylusPrimaryAction = prefs.stylusPrimaryAction,
+                        stylusSecondaryAction = prefs.stylusSecondaryAction,
+                        stylusHoldAction = prefs.stylusHoldAction,
+                        stylusTailAction = prefs.stylusTailAction,
                         stabilization = prefs.stabilization,
                         holdToDrawEnabled = prefs.holdToDrawEnabled,
                         scribbleToEraseEnabled = prefs.scribbleToEraseEnabled,
+                        circleToLassoEnabled = prefs.circleToLassoEnabled,
                         autoDeselectEraser = prefs.autoDeselectEraser,
+                        hiddenTools = prefs.hiddenTools,
                     ),
                 )
             }
@@ -260,12 +290,123 @@ class EditorViewModel @Inject constructor(
         }
         val cfg = _uiState.value.toolConfig
         viewModelScope.launch {
-            preferencesRepository.setFingerDrawing(cfg.fingerDrawingEnabled)
+            preferencesRepository.setOneFingerMode(cfg.oneFingerMode)
+            preferencesRepository.setAutoDetectStylus(cfg.autoDetectStylus)
+            preferencesRepository.setPalmRejection(cfg.palmRejectionEnabled)
+            preferencesRepository.setStylusHoverCursor(cfg.stylusHoverCursorEnabled)
+            preferencesRepository.setFastLatencyMode(cfg.fastLatencyMode)
+            preferencesRepository.setStylusPrimaryAction(cfg.stylusPrimaryAction)
+            preferencesRepository.setStylusSecondaryAction(cfg.stylusSecondaryAction)
+            preferencesRepository.setStylusHoldAction(cfg.stylusHoldAction)
+            preferencesRepository.setStylusTailAction(cfg.stylusTailAction)
             preferencesRepository.setStabilization(cfg.stabilization)
             preferencesRepository.setHoldToDraw(cfg.holdToDrawEnabled)
             preferencesRepository.setScribbleToErase(cfg.scribbleToEraseEnabled)
+            preferencesRepository.setCircleToLasso(cfg.circleToLassoEnabled)
             preferencesRepository.setAutoDeselectEraser(cfg.autoDeselectEraser)
+            preferencesRepository.setHiddenTools(cfg.hiddenTools)
         }
+    }
+
+    fun setOneFingerMode(mode: OneFingerMode) {
+        updateToolConfig { it.copy(oneFingerMode = mode) }
+        val msg = when (mode) {
+            OneFingerMode.SCROLL -> "1 finger scrolls • Stylus writes"
+            OneFingerMode.DRAW -> "1 finger draws • 2 fingers pan/zoom"
+            OneFingerMode.IGNORE -> "1 finger ignored (Palm-proof)"
+        }
+        _uiState.update { it.copy(statusMessage = msg) }
+    }
+
+    fun cycleOneFingerMode() {
+        val modes = OneFingerMode.entries
+        val cur = _uiState.value.toolConfig.oneFingerMode
+        val next = modes[(modes.indexOf(cur) + 1) % modes.size]
+        setOneFingerMode(next)
+    }
+
+    fun onStylusAutoDetected() {
+        val state = _uiState.value
+        _uiState.update { it.copy(stylusDetected = true) }
+        if (state.toolConfig.autoDetectStylus && state.toolConfig.oneFingerMode == OneFingerMode.DRAW) {
+            setOneFingerMode(OneFingerMode.SCROLL)
+        }
+    }
+
+    fun onStylusButtonAction(action: StylusButtonAction) {
+        val state = _uiState.value
+        when (action) {
+            StylusButtonAction.SWITCH_ERASER -> {
+                val target = if (state.toolConfig.activeTool == ToolType.ERASER) state.toolConfig.lastDrawingTool else ToolType.ERASER
+                selectTool(target)
+            }
+            StylusButtonAction.SWITCH_LASSO -> {
+                val target = if (state.toolConfig.activeTool == ToolType.LASSO) state.toolConfig.lastDrawingTool else ToolType.LASSO
+                selectTool(target)
+            }
+            StylusButtonAction.LAST_TOOL -> selectTool(state.toolConfig.lastDrawingTool)
+            StylusButtonAction.UNDO -> undo()
+            StylusButtonAction.NONE -> Unit
+        }
+    }
+
+    fun toggleReadOnlyMode() {
+        _uiState.update { state ->
+            val next = !state.isReadOnly
+            state.copy(
+                isReadOnly = next,
+                activePopover = EditorPopover.NONE,
+                selectedStrokeIds = emptySet(),
+                statusMessage = if (next) "Read-only view mode enabled" else "Editing enabled",
+            )
+        }
+    }
+
+    fun toggleToolbarCollapsed() {
+        _uiState.update { it.copy(isToolbarCollapsed = !it.isToolbarCollapsed, activePopover = EditorPopover.NONE) }
+    }
+
+    fun toggleSidebar() {
+        _uiState.update { it.copy(showSidebar = !it.showSidebar, activePopover = EditorPopover.NONE) }
+    }
+
+    fun toggleTwoFingerUndo() {
+        val next = !_uiState.value.twoFingerUndoEnabled
+        _uiState.update { it.copy(twoFingerUndoEnabled = next) }
+        viewModelScope.launch { preferencesRepository.setTwoFingerUndo(next) }
+    }
+
+    fun toggleFavorite() {
+        val docId = _uiState.value.document.id
+        if (docId.isBlank()) return
+        val nextFav = !_uiState.value.isFavorite
+        _uiState.update {
+            it.copy(
+                isFavorite = nextFav,
+                statusMessage = if (nextFav) "Added to Favorites" else "Removed from Favorites",
+            )
+        }
+        viewModelScope.launch { repository.setFavorite(docId, nextFav) }
+    }
+
+    fun toggleToolVisibility(tool: ToolType) {
+        updateToolConfig { cfg ->
+            val next = if (tool in cfg.hiddenTools) cfg.hiddenTools - tool else cfg.hiddenTools + tool
+            cfg.copy(hiddenTools = next)
+        }
+    }
+
+    fun setInsertPagePosition(position: InsertPagePosition) {
+        _uiState.update { it.copy(insertPagePosition = position) }
+    }
+
+    fun clearCurrentPage() {
+        val page = _uiState.value.currentPage
+        if (page.strokes.isEmpty() && page.studyTapes.isEmpty() && page.textBoxes.isEmpty() && page.tables.isEmpty()) return
+        mutateCurrentPage(recordUndo = true) { p ->
+            p.copy(strokes = emptyList(), studyTapes = emptyList(), textBoxes = emptyList(), tables = emptyList(), images = emptyList())
+        }
+        _uiState.update { it.copy(selectedStrokeIds = emptySet(), activePopover = EditorPopover.NONE, statusMessage = "Cleared page ${page.index + 1} (tap Undo to restore)") }
     }
 
     fun setDockPosition(position: ToolboxDockPosition) {
@@ -391,11 +532,27 @@ class EditorViewModel @Inject constructor(
         mutatePage(pageIndex, recordUndo = true) { page ->
             page.copy(strokes = remaining)
         }
+    }
+
+    fun onEraserStrokeFinished() {
         val cfg = _uiState.value.toolConfig
         if (cfg.autoDeselectEraser && cfg.activeTool == ToolType.ERASER) {
             _uiState.update {
                 it.copy(toolConfig = it.toolConfig.copy(activeTool = cfg.lastDrawingTool))
             }
+        }
+    }
+
+    fun onCircleToLassoTriggered(pageIndex: Int, strokeIds: Set<String>) {
+        if (strokeIds.isEmpty()) return
+        _uiState.update { state ->
+            state.copy(
+                toolConfig = state.toolConfig.copy(activeTool = ToolType.LASSO),
+                selectedStrokeIds = strokeIds,
+                selectedPageIndex = pageIndex,
+                currentPageIndex = pageIndex,
+                activePopover = EditorPopover.NONE,
+            )
         }
     }
 
@@ -852,9 +1009,20 @@ class EditorViewModel @Inject constructor(
     }
 
     fun addNewPageAfterCurrent() {
+        insertPageAt(InsertPagePosition.AFTER_CURRENT)
+    }
+
+    fun insertPageAtSelectedPosition(): Int = insertPageAt(_uiState.value.insertPagePosition)
+
+    fun insertPageAt(position: InsertPagePosition): Int {
         val state = _uiState.value
         val cur = state.currentPage
-        val insertIdx = (state.currentPageIndex + 1).coerceIn(0, state.document.pages.size)
+        val insertIdx = when (position) {
+            InsertPagePosition.AFTER_CURRENT -> (state.currentPageIndex + 1).coerceIn(0, state.document.pages.size)
+            InsertPagePosition.BEFORE_CURRENT -> state.currentPageIndex.coerceIn(0, state.document.pages.size)
+            InsertPagePosition.FIRST -> 0
+            InsertPagePosition.LAST -> state.document.pages.size
+        }
         pushUndoSnapshot(state.document)
         val newPage = NotePage(
             index = insertIdx,
@@ -872,12 +1040,14 @@ class EditorViewModel @Inject constructor(
             it.copy(
                 document = it.document.copy(pages = newPages, lastViewedPageIndex = insertIdx),
                 currentPageIndex = insertIdx,
+                activePopover = EditorPopover.NONE,
                 canUndo = undoStack.isNotEmpty(),
                 canRedo = redoStack.isNotEmpty(),
             )
         }
         prefetchPdfWindowAround(insertIdx)
         scheduleAutoSave()
+        return insertIdx
     }
 
     fun duplicatePage(pageIndex: Int) {

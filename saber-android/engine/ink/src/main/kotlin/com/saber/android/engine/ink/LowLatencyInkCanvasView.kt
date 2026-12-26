@@ -14,8 +14,10 @@ import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.LruCache
 import android.view.HapticFeedbackConstants
+import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.VelocityTracker
@@ -33,10 +35,14 @@ import com.saber.android.core.model.LaserMode
 import com.saber.android.core.model.LassoMode
 import com.saber.android.core.model.LineStyle
 import com.saber.android.core.model.NotePage
+import com.saber.android.core.model.OneFingerMode
 import com.saber.android.core.model.PageImageItem
 import com.saber.android.core.model.RectBounds
 import com.saber.android.core.model.RulerMode
 import com.saber.android.core.model.StrokePoint
+import com.saber.android.core.model.StylusButtonAction
+import com.saber.android.core.model.StylusHoldAction
+import com.saber.android.core.model.StylusTailAction
 import com.saber.android.core.model.ToolConfiguration
 import com.saber.android.core.model.ToolType
 import java.io.File
@@ -54,7 +60,9 @@ interface InkCanvasCallbacks {
     fun onCanvasTouchStarted() {}
     fun onStrokeCommitted(pageIndex: Int, stroke: InkStroke)
     fun onStrokesErased(pageIndex: Int, updatedStrokes: List<InkStroke>)
+    fun onEraserStrokeFinished() {}
     fun onLassoCompleted(pageIndex: Int, lassoPoints: List<StrokePoint>)
+    fun onCircleToLassoTriggered(pageIndex: Int, strokeIds: Set<String>) {}
     fun onLassoTapped(pageIndex: Int, x: Float, y: Float) {}
     fun onSelectionDragged(dx: Float, dy: Float)
     fun onSelectionTransformed(scaleDelta: Float, rotationDeltaRad: Float) {}
@@ -67,6 +75,8 @@ interface InkCanvasCallbacks {
     fun onRulerMoved(rulerState: RulerState) {}
     fun onActivePageChanged(pageIndex: Int) {}
     fun onAddPageRequested() {}
+    fun onStylusAutoDetected() {}
+    fun onStylusButtonAction(action: StylusButtonAction) {}
     fun onTwoFingerTapUndo()
     fun onThreeFingerTapRedo()
     fun onViewportChanged(scale: Float, offsetX: Float, offsetY: Float)
@@ -84,11 +94,11 @@ private enum class SelectionHandle {
 
 /**
  * High-Precision Native Android Continuous Multi-Page Vector Ink Canvas:
+ * - True multi-pointer Stylus vs Finger differentiation & hardware Palm Rejection (palm can rest
+ *   continuously on glass while writing multiple letters; 1 finger scrolls seamlessly while Pen is active!)
  * - Direct hardware-accelerated GPU vector rendering (zero blurry low-res bitmap upscaling at any zoom!)
  * - Continuous multi-page vertical/horizontal scrolling with native OverScroller fling physics
- * - Jetpack Ink 1.0 (~4ms) wet ink + post-stroke [StrokeOptimizer] with smooth filled outline ribbons
- * - Body-only interactive Ruler hit-testing (stylus & pen draw seamlessly along all ruler edges!)
- * - Interactive Lasso selection box with corner resize handles, rotate handle & locked-item support
+ * - Jetpack Ink 1.0 (~4ms) wet ink + post-stroke [StrokeOptimizer] + Hover Cursor + Circle-to-Lasso
  */
 @SuppressLint("ViewConstructor")
 class LowLatencyInkCanvasView(
@@ -104,6 +114,7 @@ class LowLatencyInkCanvasView(
     private var pdfBitmaps: Map<Int, Bitmap> = emptyMap()
     private var toolConfig: ToolConfiguration = ToolConfiguration()
     private var invertForDarkMode: Boolean = false
+    private var isReadOnlyMode: Boolean = false
     private var selectedStrokeIds: Set<String> = emptySet()
     private var selectedPageIndex: Int = 0
     private var rulerState: RulerState = RulerState()
@@ -125,7 +136,9 @@ class LowLatencyInkCanvasView(
     private var hasInitializedViewport = false
 
     // Async image decoder cache for embedded PageImageItem bitmaps
-    private val imageLoader = Executors.newSingleThreadExecutor()
+    private val imageLoader = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "saber-image-loader").apply { isDaemon = true }
+    }
     private val imageBitmapCache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
@@ -146,6 +159,7 @@ class LowLatencyInkCanvasView(
 
     // Active stroke / tool state
     private var activePointerId: Int = MotionEvent.INVALID_POINTER_ID
+    private var activePointerTool: ToolType = ToolType.FOUNTAIN_PEN
     private var activeStrokePageIndex: Int = 0
     private var activeJetpackStrokeId: InProgressStrokeId? = null
     private var jetpackInkNativeAvailable: Boolean = true
@@ -170,6 +184,15 @@ class LowLatencyInkCanvasView(
     private var eraserCursorPos: Triple<Int, Float, Float>? = null
     private var eraserHasMutated = false
 
+    // Stylus detection, hover cursor & pro palm-rejection state
+    private var hasDetectedStylus = false
+    private var stylusSessionLockedOutFingers = false
+    private var palmRejectedGesture = false
+    private var lastStylusHoverTimeMs = 0L
+    private var lastStylusUpTimeMs = 0L
+    private var stylusHoverViewPos: Pair<Float, Float>? = null
+    private var prevHoverButtonState = 0
+
     // Interactive Ruler drag / 2-finger rotate state (strictly body-only for fingers!)
     private var isDraggingRuler = false
     private var rulerDragLastViewX = 0f
@@ -187,20 +210,39 @@ class LowLatencyInkCanvasView(
     private var multiTouchMovedDistance = 0f
 
     private val holdToDrawRunnable = Runnable {
-        if (toolConfig.holdToDrawEnabled &&
-            !activeStrokeUsedRuler &&
-            isDrawingPen(toolConfig.activeTool) &&
-            activeRawPoints.size >= 4
-        ) {
-            val recognized = HoldToDrawRecognizer.recognize(activeRawPoints)
-            if (recognized != null) {
-                activeHoldShape = recognized
-                activeJetpackStrokeId?.let {
-                    inProgressStrokesView?.cancelStroke(it)
-                    activeJetpackStrokeId = null
+        if (!activeStrokeUsedRuler && isDrawingPen(activePointerTool) && activeRawPoints.size >= 4) {
+            // 1. Check Notewise-style Circle-to-Lasso (closed loop enclosing existing strokes + brief hold)
+            if (toolConfig.circleToLassoEnabled && activePointerTool != ToolType.HIGHLIGHTER) {
+                val page = pages.getOrElse(activeStrokePageIndex) { null }
+                if (page != null && page.strokes.isNotEmpty()) {
+                    val enclosed = CircleToLassoDetector.findEnclosedStrokes(activeRawPoints, page.strokes)
+                    if (enclosed.isNotEmpty()) {
+                        activeJetpackStrokeId?.let {
+                            runCatching { inProgressStrokesView?.cancelStroke(it) }
+                            activeJetpackStrokeId = null
+                        }
+                        activeRawPoints.clear()
+                        activeHoldShape = null
+                        activePointerId = MotionEvent.INVALID_POINTER_ID
+                        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        callbacks?.onCircleToLassoTriggered(activeStrokePageIndex, enclosed)
+                        vectorCanvasView.invalidate()
+                        return@Runnable
+                    }
                 }
-                performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                vectorCanvasView.invalidate()
+            }
+            // 2. Otherwise check Hold-to-Draw canonical shape snap
+            if (toolConfig.holdToDrawEnabled) {
+                val recognized = HoldToDrawRecognizer.recognize(activeRawPoints)
+                if (recognized != null) {
+                    activeHoldShape = recognized
+                    activeJetpackStrokeId?.let {
+                        runCatching { inProgressStrokesView?.cancelStroke(it) }
+                        activeJetpackStrokeId = null
+                    }
+                    performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    vectorCanvasView.invalidate()
+                }
             }
         }
     }
@@ -226,7 +268,7 @@ class LowLatencyInkCanvasView(
                 lastFlingX = scroller.currX
                 lastFlingY = scroller.currY
                 viewport.panBy(dx, dy)
-                viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds)
+                viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds, topMarginPx = topOffsetPx())
                 notifyViewportAndActivePage()
                 vectorCanvasView.invalidate()
                 postOnAnimation(this)
@@ -238,9 +280,9 @@ class LowLatencyInkCanvasView(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                if (zoomLocked || isDraggingRuler) return false
+                if (zoomLocked || isDraggingRuler || stylusSessionLockedOutFingers) return false
                 viewport.zoomAround(detector.focusX, detector.focusY, detector.scaleFactor)
-                viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds)
+                viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds, topMarginPx = topOffsetPx())
                 notifyViewportAndActivePage()
                 vectorCanvasView.invalidate()
                 return true
@@ -297,11 +339,17 @@ class LowLatencyInkCanvasView(
 
     fun getPageLayout(): MultiPageLayout = pageLayout
 
+    private fun topOffsetPx(viewWidth: Float = width.toFloat()): Float {
+        val d = resources.displayMetrics.density.coerceAtLeast(1f)
+        val isCompact = viewWidth > 0f && (viewWidth / d) < 600f
+        return (if (isCompact) 82f else 74f) * d
+    }
+
     fun fitPageToWidth(viewWidth: Float = width.toFloat()) {
         val target = pages.getOrElse(currentPageIndex) { pages.firstOrNull() ?: return }
         if (viewWidth <= 0f || target.width <= 0f) return
         val d = resources.displayMetrics.density.coerceAtLeast(1f)
-        val topOffset = (if (viewWidth / d < 600f) 124f else 112f) * d
+        val topOffset = topOffsetPx(viewWidth)
         val marginPx = 16f * d
         viewport.fitPageToWidth(viewWidth = viewWidth, pageWidth = target.width, horizontalMargin = marginPx, topOffset = topOffset)
         baseFitScale = viewport.scale.coerceAtLeast(0.1f)
@@ -317,9 +365,7 @@ class LowLatencyInkCanvasView(
         stopFling()
         currentPageIndex = pageIndex
         lastNotifiedActivePage = pageIndex
-        val d = resources.displayMetrics.density.coerceAtLeast(1f)
-        val topOffset = (if (width / d < 600f) 124f else 112f) * d
-        viewport.scrollToPage(width.toFloat(), pageLayout.placementOf(pageIndex), topPadding = topOffset)
+        viewport.scrollToPage(width.toFloat(), pageLayout.placementOf(pageIndex), topPadding = topOffsetPx())
         notifyViewportAndActivePage()
         vectorCanvasView.invalidate()
     }
@@ -358,11 +404,13 @@ class LowLatencyInkCanvasView(
         surroundColor: Int,
         accentColor: Int = primaryAccentColor,
         pillColor: Int = pillSurfaceColor,
+        readOnlyMode: Boolean = false,
     ) {
         val pagesChanged = pages !== documentPages || canvasMode != mode
         val visualChanged = pagesChanged ||
             pdfBitmaps !== pdfPageBitmaps ||
             invertForDarkMode != invertDark ||
+            isReadOnlyMode != readOnlyMode ||
             selectedStrokeIds != selectedIds ||
             selectedPageIndex != selectedOnPageIndex ||
             rulerState != ruler ||
@@ -381,6 +429,7 @@ class LowLatencyInkCanvasView(
         pdfBitmaps = pdfPageBitmaps
         toolConfig = toolConfiguration
         invertForDarkMode = invertDark
+        isReadOnlyMode = readOnlyMode
         selectedStrokeIds = selectedIds
         selectedPageIndex = selectedOnPageIndex.coerceIn(0, pages.lastIndex)
         if (!isDraggingRuler) {
@@ -418,6 +467,95 @@ class LowLatencyInkCanvasView(
         }
     }
 
+    private fun isStylusPointer(event: MotionEvent, index: Int): Boolean {
+        if (index !in 0 until event.pointerCount) return false
+        val tt = event.getToolType(index)
+        if (tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER) return true
+        if (tt == MotionEvent.TOOL_TYPE_UNKNOWN && event.isFromSource(InputDevice.SOURCE_STYLUS)) return true
+        return false
+    }
+
+    private fun findStylusPointerIndex(event: MotionEvent): Int {
+        if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
+            val activeIdx = event.findPointerIndex(activePointerId)
+            if (activeIdx >= 0 && isStylusPointer(event, activeIdx)) return activeIdx
+        }
+        for (i in 0 until event.pointerCount) {
+            if (isStylusPointer(event, i)) return i
+        }
+        return -1
+    }
+
+    private fun markStylusDetected() {
+        if (!hasDetectedStylus) {
+            hasDetectedStylus = true
+            if (toolConfig.autoDetectStylus && toolConfig.oneFingerMode == OneFingerMode.DRAW) {
+                callbacks?.onStylusAutoDetected()
+            }
+        }
+    }
+
+    private fun resolveStylusTool(event: MotionEvent, stylusIdx: Int): ToolType? {
+        if (isReadOnlyMode) return null
+        val hardwareType = event.getToolType(stylusIdx)
+        if (hardwareType == MotionEvent.TOOL_TYPE_ERASER) {
+            return when (toolConfig.stylusTailAction) {
+                StylusTailAction.ERASER -> ToolType.ERASER
+                StylusTailAction.LASSO -> ToolType.LASSO
+                StylusTailAction.HIGHLIGHTER -> ToolType.HIGHLIGHTER
+                StylusTailAction.NONE -> null
+            }
+        }
+        if ((event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0) {
+            return when (toolConfig.stylusHoldAction) {
+                StylusHoldAction.TEMP_ERASER -> ToolType.ERASER
+                StylusHoldAction.TEMP_LASSO -> ToolType.LASSO
+                StylusHoldAction.NONE -> toolConfig.activeTool
+            }
+        }
+        return toolConfig.activeTool
+    }
+
+    override fun onHoverEvent(event: MotionEvent): Boolean {
+        val isStylusHover = isStylusPointer(event, 0) || event.isFromSource(InputDevice.SOURCE_STYLUS)
+        if (!isStylusHover) return super.onHoverEvent(event)
+
+        markStylusDetected()
+
+        // Handle stylus barrel button click transitions while hovering
+        val buttons = event.buttonState
+        val newlyPressed = buttons and prevHoverButtonState.inv()
+        prevHoverButtonState = buttons
+        if ((newlyPressed and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 &&
+            toolConfig.stylusPrimaryAction != StylusButtonAction.NONE
+        ) {
+            callbacks?.onStylusButtonAction(toolConfig.stylusPrimaryAction)
+        } else if ((newlyPressed and MotionEvent.BUTTON_STYLUS_SECONDARY) != 0 &&
+            toolConfig.stylusSecondaryAction != StylusButtonAction.NONE
+        ) {
+            callbacks?.onStylusButtonAction(toolConfig.stylusSecondaryAction)
+        }
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
+                lastStylusHoverTimeMs = SystemClock.uptimeMillis()
+                stylusHoverViewPos = event.x to event.y
+                if (toolConfig.stylusHoverCursorEnabled) {
+                    vectorCanvasView.invalidate()
+                }
+            }
+            MotionEvent.ACTION_HOVER_EXIT -> {
+                lastStylusHoverTimeMs = SystemClock.uptimeMillis()
+                stylusHoverViewPos = null
+                prevHoverButtonState = 0
+                if (toolConfig.stylusHoverCursorEnabled) {
+                    vectorCanvasView.invalidate()
+                }
+            }
+        }
+        return true
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
         predictor?.record(event)
@@ -425,138 +563,348 @@ class LowLatencyInkCanvasView(
         val pointerCount = event.pointerCount
 
         if (actionMasked == MotionEvent.ACTION_DOWN) {
+            parent?.requestDisallowInterceptTouchEvent(true)
             stopFling()
             callbacks?.onCanvasTouchStarted()
         }
 
-        // 1. Handle ongoing Ruler drag/rotate (strictly started inside ruler body with finger!)
-        if (isDraggingRuler) {
-            handleRulerGesture(event)
-            return true
-        }
+        // =========================================================================
+        // PRIORITY 1: TRUE MULTI-POINTER STYLUS PRIORITY & CONTINUOUS PALM SUPPORT
+        // Even if the user's palm rests on glass BEFORE, DURING, or AFTER stylus
+        // touches (pointerCount >= 2 with palm + stylus), Stylus ALWAYS wins cleanly!
+        // =========================================================================
+        val stylusIdx = findStylusPointerIndex(event)
+        if (stylusIdx >= 0) {
+            markStylusDetected()
+            stylusHoverViewPos = null
+            palmRejectedGesture = false
 
-        // Check if 2nd finger landed inside ruler body while ruler is visible -> rotate ruler!
-        if (actionMasked == MotionEvent.ACTION_POINTER_DOWN && pointerCount == 2 && rulerState.visible) {
-            val isAnyStylus = (0 until pointerCount).any {
-                val tt = event.getToolType(it)
-                tt == MotionEvent.TOOL_TYPE_STYLUS || tt == MotionEvent.TOOL_TYPE_ERASER
-            }
-            if (!isAnyStylus) {
-                val (fx, fy) = focusPoint(event)
-                val (docFx, docFy) = viewport.viewToPage(fx, fy)
-                if (rulerState.containsBodyPoint(docFx, docFy, edgeMargin = -24f)) {
-                    cancelActiveDrawing(event)
-                    isDraggingRuler = true
-                    rulerTwoFingerActive = true
-                    rulerDragLastViewX = fx
-                    rulerDragLastViewY = fy
-                    rulerTwoFingerPrevAngle = atan2(
-                        (event.getY(1) - event.getY(0)).toDouble(),
-                        (event.getX(1) - event.getX(0)).toDouble(),
-                    ).toFloat()
-                    return true
-                }
-            }
-        }
-
-        // Feed pinch-zoom scale detector for 2-finger document zoom
-        scaleDetector.onTouchEvent(event)
-
-        // 2. Multi-touch continuous pan / pinch-zoom / 2-finger Undo / 3-finger Redo
-        if (pointerCount >= 2) {
-            if (actionMasked == MotionEvent.ACTION_POINTER_DOWN) {
-                cancelActiveDrawing(event)
-                isPanningOrZooming = true
+            // Abort any accidental palm pan/zoom/ruler drag started milliseconds before stylus landed
+            if (isSingleFingerPanning) {
+                stopFling()
+                velocityTracker?.recycle()
+                velocityTracker = null
                 isSingleFingerPanning = false
-                multiTouchMaxPointers = max(multiTouchMaxPointers, pointerCount)
-                if (multiTouchDownTime == 0L) {
-                    multiTouchDownTime = event.eventTime
-                    multiTouchMovedDistance = 0f
-                }
-                val (fx, fy) = focusPoint(event)
-                lastPanFocusX = fx
-                lastPanFocusY = fy
-            } else if (actionMasked == MotionEvent.ACTION_MOVE && isPanningOrZooming) {
-                val (fx, fy) = focusPoint(event)
-                val dx = fx - lastPanFocusX
-                val dy = fy - lastPanFocusY
-                multiTouchMovedDistance += hypot(dx, dy)
-                if (!scaleDetector.isInProgress) {
-                    viewport.panBy(dx, dy)
-                } else {
-                    // Gently apply midpoint translation while scaleDetector scales around focus
-                    viewport.panBy(dx * 0.65f, dy * 0.65f)
-                }
-                viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds)
-                lastPanFocusX = fx
-                lastPanFocusY = fy
-                notifyViewportAndActivePage()
-                vectorCanvasView.invalidate()
             }
-            return true
-        }
-
-        if (isPanningOrZooming) {
-            if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
-                val elapsed = event.eventTime - multiTouchDownTime
-                if (twoFingerUndoEnabled && elapsed < 260L && multiTouchMovedDistance < 28f) {
-                    if (multiTouchMaxPointers == 2) callbacks?.onTwoFingerTapUndo()
-                    else if (multiTouchMaxPointers >= 3) callbacks?.onThreeFingerTapRedo()
-                }
+            if (isPanningOrZooming) {
                 isPanningOrZooming = false
                 multiTouchMaxPointers = 0
                 multiTouchDownTime = 0L
                 multiTouchMovedDistance = 0f
             }
+            if (isDraggingRuler) {
+                isDraggingRuler = false
+                rulerTwoFingerActive = false
+            }
+
+            stylusSessionLockedOutFingers = true
+            handleStylusTouchEvent(event, stylusIdx)
+            if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                stylusSessionLockedOutFingers = false
+            }
             return true
         }
 
-        val toolTypeHardware = event.getToolType(0)
-        val isStylus = toolTypeHardware == MotionEvent.TOOL_TYPE_STYLUS ||
-            toolTypeHardware == MotionEvent.TOOL_TYPE_ERASER
-        val isHardwareEraser = toolTypeHardware == MotionEvent.TOOL_TYPE_ERASER ||
-            (event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0
+        // =========================================================================
+        // PRIORITY 2: LINGERING PALM LOCKOUT
+        // After stylus lifts while user's wrist stays resting on glass, swallow the
+        // remaining palm contact until all touches lift so it never jumps the page!
+        // =========================================================================
+        if (stylusSessionLockedOutFingers) {
+            if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                stylusSessionLockedOutFingers = false
+            }
+            return true
+        }
 
+        // =========================================================================
+        // PRIORITY 3: HOVER / LARGE-PALM REJECTION (when Palm Rejection enabled)
+        // =========================================================================
+        if (toolConfig.palmRejectionEnabled && pointerCount == 1 && actionMasked == MotionEvent.ACTION_DOWN) {
+            val now = SystemClock.uptimeMillis()
+            val d = resources.displayMetrics.density.coerceAtLeast(1f)
+            val stylusActivelyHovering = stylusHoverViewPos != null
+            val largePalmContact = (now - lastStylusUpTimeMs) < 180L && event.touchMajor > (44f * d)
+            if (stylusActivelyHovering || largePalmContact) {
+                val (dx, dy) = viewport.viewToPage(event.x, event.y)
+                val onFooter = pageLayout.addPageFooterRect()?.contains(dx, dy) == true
+                val onRuler = rulerState.visible && rulerState.containsBodyPoint(dx, dy)
+                if (!onFooter && !onRuler) {
+                    palmRejectedGesture = true
+                    return true
+                }
+            }
+        }
+        if (palmRejectedGesture) {
+            if (actionMasked == MotionEvent.ACTION_UP || actionMasked == MotionEvent.ACTION_CANCEL) {
+                palmRejectedGesture = false
+            }
+            return true
+        }
+
+        // =========================================================================
+        // PRIORITY 4: INTERACTIVE RULER BODY DRAG / 2-FINGER ROTATE (Fingers only!)
+        // =========================================================================
+        if (isDraggingRuler) {
+            handleRulerGesture(event)
+            return true
+        }
+
+        if (actionMasked == MotionEvent.ACTION_POINTER_DOWN && pointerCount == 2 && rulerState.visible) {
+            val (fx, fy) = focusPoint(event)
+            val (docFx, docFy) = viewport.viewToPage(fx, fy)
+            if (rulerState.containsBodyPoint(docFx, docFy, edgeMargin = -24f)) {
+                cancelActiveDrawing(event)
+                isSingleFingerPanning = false
+                isDraggingRuler = true
+                rulerTwoFingerActive = true
+                rulerDragLastViewX = fx
+                rulerDragLastViewY = fy
+                rulerTwoFingerPrevAngle = atan2(
+                    (event.getY(1) - event.getY(0)).toDouble(),
+                    (event.getX(1) - event.getX(0)).toDouble(),
+                ).toFloat()
+                return true
+            }
+        }
+
+        // =========================================================================
+        // PRIORITY 5: 2+ FINGERS CONTINUOUS PAN + PINCH-ZOOM + 2F UNDO / 3F REDO
+        // Strictly fingers only — works EVEN WHEN Pen tool & Finger-Draw are active!
+        // =========================================================================
+        scaleDetector.onTouchEvent(event)
+
+        if (pointerCount >= 2) {
+            when (actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    cancelActiveDrawing(event)
+                    stopFling()
+                    velocityTracker?.recycle()
+                    velocityTracker = null
+                    isSingleFingerPanning = false
+                    isPanningOrZooming = true
+                    multiTouchMaxPointers = max(multiTouchMaxPointers, pointerCount)
+                    if (multiTouchDownTime == 0L) {
+                        multiTouchDownTime = event.eventTime
+                        multiTouchMovedDistance = 0f
+                    }
+                    val (fx, fy) = focusPoint(event)
+                    lastPanFocusX = fx
+                    lastPanFocusY = fy
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (isPanningOrZooming) {
+                        val (fx, fy) = focusPoint(event)
+                        val dx = fx - lastPanFocusX
+                        val dy = fy - lastPanFocusY
+                        multiTouchMovedDistance += hypot(dx, dy)
+                        viewport.panBy(dx, dy)
+                        viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds, topMarginPx = topOffsetPx())
+                        lastPanFocusX = fx
+                        lastPanFocusY = fy
+                        notifyViewportAndActivePage()
+                        vectorCanvasView.invalidate()
+                    }
+                }
+                MotionEvent.ACTION_POINTER_UP -> {
+                    // Re-anchor focus to the remaining fingers so lifting 1 finger never jumps!
+                    val (remFx, remFy) = focusPointExcluding(event, event.actionIndex)
+                    lastPanFocusX = remFx
+                    lastPanFocusY = remFy
+                }
+            }
+            return true
+        }
+
+        if (isPanningOrZooming) {
+            when (actionMasked) {
+                MotionEvent.ACTION_MOVE -> {
+                    // Smooth 1-finger follow-through if user lifted 1 of 2 fingers mid-pan
+                    val dx = event.x - lastPanFocusX
+                    val dy = event.y - lastPanFocusY
+                    multiTouchMovedDistance += hypot(dx, dy)
+                    viewport.panBy(dx, dy)
+                    viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds, topMarginPx = topOffsetPx())
+                    lastPanFocusX = event.x
+                    lastPanFocusY = event.y
+                    notifyViewportAndActivePage()
+                    vectorCanvasView.invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    val elapsed = event.eventTime - multiTouchDownTime
+                    val tapSlop = 28f * resources.displayMetrics.density.coerceAtLeast(1f)
+                    if (twoFingerUndoEnabled && elapsed < 280L && multiTouchMovedDistance < tapSlop) {
+                        if (multiTouchMaxPointers == 2) callbacks?.onTwoFingerTapUndo()
+                        else if (multiTouchMaxPointers >= 3) callbacks?.onThreeFingerTapRedo()
+                    }
+                    isPanningOrZooming = false
+                    multiTouchMaxPointers = 0
+                    multiTouchDownTime = 0L
+                    multiTouchMovedDistance = 0f
+                }
+            }
+            return true
+        }
+
+        // =========================================================================
+        // PRIORITY 6: SINGLE FINGER (Respects Read-Only, Hand/Pan & OneFingerMode!)
+        // =========================================================================
         val (docX, docY) = viewport.viewToPage(event.x, event.y)
 
-        // 3. On finger ACTION_DOWN: check "+ Add Page" footer card OR Ruler body hit-test!
         if (actionMasked == MotionEvent.ACTION_DOWN) {
             pageLayout.addPageFooterRect()?.let { footer ->
-                if (footer.contains(docX, docY)) {
+                if (!isReadOnlyMode && footer.contains(docX, docY)) {
                     callbacks?.onAddPageRequested()
                     return true
                 }
             }
-            // Finger touch strictly INSIDE ruler body moves ruler; stylus & touches near/outside edges DRAW!
-            if (!isStylus && rulerState.visible && rulerState.containsBodyPoint(docX, docY)) {
+            if (!isReadOnlyMode && rulerState.visible && rulerState.containsBodyPoint(docX, docY)) {
                 isDraggingRuler = true
                 rulerTwoFingerActive = false
                 rulerDragLastViewX = event.x
                 rulerDragLastViewY = event.y
                 return true
             }
+            // In Read-Only / Scroll / Hand mode, tapping a Study Tape still flips it for active recall!
+            val fingerIsScrollingOrReading = isReadOnlyMode ||
+                toolConfig.activeTool == ToolType.HAND_PAN ||
+                toolConfig.oneFingerMode != OneFingerMode.DRAW
+            if (fingerIsScrollingOrReading) {
+                val (hitPageIdx, lx, ly) = pageLayout.hitTestPage(docX, docY)
+                val tappedTape = pages.getOrNull(hitPageIdx)?.studyTapes?.firstOrNull { it.bounds.contains(lx, ly) }
+                if (tappedTape != null) {
+                    callbacks?.onStudyTapeTapped(hitPageIdx, tappedTape.id)
+                    return true
+                }
+            }
         }
 
-        val effectiveTool = if (isHardwareEraser) ToolType.ERASER else toolConfig.activeTool
-
-        // 4. Single-finger continuous page scroll (when Hand/Pan tool active OR Stylus-only mode)
-        if (effectiveTool == ToolType.HAND_PAN || (!isStylus && !toolConfig.fingerDrawingEnabled)) {
+        val shouldPanWithSingleFinger = isReadOnlyMode ||
+            toolConfig.activeTool == ToolType.HAND_PAN ||
+            toolConfig.oneFingerMode == OneFingerMode.SCROLL
+        if (shouldPanWithSingleFinger) {
             handleSingleFingerPanWithFling(event)
             return true
         }
 
-        when (actionMasked) {
+        if (toolConfig.oneFingerMode == OneFingerMode.IGNORE) {
+            return true
+        }
+
+        // Single-finger Drawing / Tool Interaction (OneFingerMode.DRAW)
+        val effectiveTool = toolConfig.activeTool
+        dispatchToolPointerEvent(event, pointerIndex = 0, tool = effectiveTool)
+        return true
+    }
+
+    /**
+     * Handles the active stylus pointer cleanly even when 1+ resting palm pointers are simultaneously
+     * present in [event] (supports ACTION_DOWN, ACTION_POINTER_DOWN, ACTION_MOVE, ACTION_POINTER_UP,
+     * ACTION_UP, and ACTION_CANCEL!).
+     */
+    private fun handleStylusTouchEvent(event: MotionEvent, stylusIdx: Int) {
+        val actionMasked = event.actionMasked
+        val actionIdx = event.actionIndex
+        val stylusPointerId = event.getPointerId(stylusIdx)
+
+        // Stylus in Read-Only mode scrolls smoothly or taps Study Tapes
+        if (isReadOnlyMode) {
+            if (actionMasked == MotionEvent.ACTION_DOWN || (actionMasked == MotionEvent.ACTION_POINTER_DOWN && actionIdx == stylusIdx)) {
+                val (docX, docY) = viewport.viewToPage(event.getX(stylusIdx), event.getY(stylusIdx))
+                val (hitPageIdx, lx, ly) = pageLayout.hitTestPage(docX, docY)
+                val tappedTape = pages.getOrNull(hitPageIdx)?.studyTapes?.firstOrNull { it.bounds.contains(lx, ly) }
+                if (tappedTape != null) {
+                    callbacks?.onStudyTapeTapped(hitPageIdx, tappedTape.id)
+                    return
+                }
+            }
+            handleSingleFingerPanWithFling(event, pointerIndex = stylusIdx)
+            return
+        }
+
+        val isStylusDownAction = actionMasked == MotionEvent.ACTION_DOWN ||
+            (actionMasked == MotionEvent.ACTION_POINTER_DOWN && actionIdx == stylusIdx)
+        val isStylusUpAction = actionMasked == MotionEvent.ACTION_UP ||
+            (actionMasked == MotionEvent.ACTION_POINTER_UP && actionIdx == stylusIdx)
+
+        if (isStylusDownAction) {
+            val resolvedTool = resolveStylusTool(event, stylusIdx) ?: return
+            if (resolvedTool == ToolType.HAND_PAN) {
+                activePointerId = stylusPointerId
+                activePointerTool = ToolType.HAND_PAN
+                handleSingleFingerPanWithFling(event, pointerIndex = stylusIdx)
+                return
+            }
+            requestUnbufferedDispatch(event)
+            activePointerId = stylusPointerId
+            activePointerTool = resolvedTool
+            val (docX, docY) = viewport.viewToPage(event.getX(stylusIdx), event.getY(stylusIdx))
+            val (hitPageIdx, localX, localY) = pageLayout.hitTestPage(docX, docY)
+            activeStrokePageIndex = hitPageIdx
+            handlePrimaryDown(event, stylusIdx, resolvedTool, hitPageIdx, localX, localY, docX, docY)
+            return
+        }
+
+        // If stylus was already down and another palm pointer went down/up, ignore the palm transition!
+        if (actionMasked == MotionEvent.ACTION_POINTER_DOWN || (actionMasked == MotionEvent.ACTION_POINTER_UP && actionIdx != stylusIdx)) {
+            return
+        }
+
+        if (activePointerTool == ToolType.HAND_PAN && activePointerId == stylusPointerId) {
+            handleSingleFingerPanWithFling(event, pointerIndex = stylusIdx)
+            if (isStylusUpAction || actionMasked == MotionEvent.ACTION_CANCEL) {
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                lastStylusUpTimeMs = SystemClock.uptimeMillis()
+            }
+            return
+        }
+
+        when {
+            actionMasked == MotionEvent.ACTION_MOVE -> {
+                if (activePointerId == stylusPointerId) {
+                    handlePrimaryMove(event, stylusIdx, activePointerTool)
+                }
+            }
+            isStylusUpAction -> {
+                if (activePointerId == stylusPointerId) {
+                    val isCanceled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        (event.flags and MotionEvent.FLAG_CANCELED) != 0
+                    if (isCanceled) {
+                        cancelActiveDrawing(event)
+                    } else {
+                        val (docX, docY) = viewport.viewToPage(event.getX(stylusIdx), event.getY(stylusIdx))
+                        val placement = pageLayout.placementOf(activeStrokePageIndex)
+                        val localX = docX - placement.bounds.left
+                        val localY = docY - placement.bounds.top
+                        handlePrimaryUp(event, activePointerTool, activeStrokePageIndex, localX, localY)
+                    }
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    lastStylusUpTimeMs = SystemClock.uptimeMillis()
+                }
+            }
+            actionMasked == MotionEvent.ACTION_CANCEL -> {
+                cancelActiveDrawing(event)
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                lastStylusUpTimeMs = SystemClock.uptimeMillis()
+            }
+        }
+    }
+
+    private fun dispatchToolPointerEvent(event: MotionEvent, pointerIndex: Int, tool: ToolType) {
+        val (docX, docY) = viewport.viewToPage(event.getX(pointerIndex), event.getY(pointerIndex))
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 requestUnbufferedDispatch(event)
-                activePointerId = event.getPointerId(0)
+                activePointerId = event.getPointerId(pointerIndex)
+                activePointerTool = tool
                 val (hitPageIdx, localX, localY) = pageLayout.hitTestPage(docX, docY)
                 activeStrokePageIndex = hitPageIdx
-                handlePrimaryDown(event, effectiveTool, hitPageIdx, localX, localY, docX, docY)
+                handlePrimaryDown(event, pointerIndex, tool, hitPageIdx, localX, localY, docX, docY)
             }
             MotionEvent.ACTION_MOVE -> {
                 val idx = event.findPointerIndex(activePointerId)
                 if (idx >= 0) {
-                    handlePrimaryMove(event, idx, effectiveTool)
+                    handlePrimaryMove(event, idx, activePointerTool)
                 }
             }
             MotionEvent.ACTION_UP -> {
@@ -564,11 +912,11 @@ class LowLatencyInkCanvasView(
                     (event.flags and MotionEvent.FLAG_CANCELED) != 0
                 if (isPalmCanceled) {
                     cancelActiveDrawing(event)
-                } else {
+                } else if (activePointerId != MotionEvent.INVALID_POINTER_ID) {
                     val placement = pageLayout.placementOf(activeStrokePageIndex)
                     val localX = docX - placement.bounds.left
                     val localY = docY - placement.bounds.top
-                    handlePrimaryUp(event, effectiveTool, activeStrokePageIndex, localX, localY)
+                    handlePrimaryUp(event, activePointerTool, activeStrokePageIndex, localX, localY)
                 }
                 activePointerId = MotionEvent.INVALID_POINTER_ID
             }
@@ -577,7 +925,6 @@ class LowLatencyInkCanvasView(
                 activePointerId = MotionEvent.INVALID_POINTER_ID
             }
         }
-        return true
     }
 
     private fun handleRulerGesture(event: MotionEvent) {
@@ -646,29 +993,31 @@ class LowLatencyInkCanvasView(
         }
     }
 
-    private fun handleSingleFingerPanWithFling(event: MotionEvent) {
+    private fun handleSingleFingerPanWithFling(event: MotionEvent, pointerIndex: Int = 0) {
+        val px = event.getX(pointerIndex.coerceIn(0, event.pointerCount - 1))
+        val py = event.getY(pointerIndex.coerceIn(0, event.pointerCount - 1))
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
                 stopFling()
                 velocityTracker?.recycle()
                 velocityTracker = VelocityTracker.obtain().apply { addMovement(event) }
                 isSingleFingerPanning = true
-                lastPanFocusX = event.x
-                lastPanFocusY = event.y
+                lastPanFocusX = px
+                lastPanFocusY = py
             }
             MotionEvent.ACTION_MOVE -> {
                 if (!isSingleFingerPanning) return
                 velocityTracker?.addMovement(event)
-                val dx = event.x - lastPanFocusX
-                val dy = event.y - lastPanFocusY
+                val dx = px - lastPanFocusX
+                val dy = py - lastPanFocusY
                 viewport.panBy(dx, dy)
-                viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds)
-                lastPanFocusX = event.x
-                lastPanFocusY = event.y
+                viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds, topMarginPx = topOffsetPx())
+                lastPanFocusX = px
+                lastPanFocusY = py
                 notifyViewportAndActivePage()
                 vectorCanvasView.invalidate()
             }
-            MotionEvent.ACTION_UP -> {
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
                 if (isSingleFingerPanning) {
                     velocityTracker?.let { vt ->
                         vt.addMovement(event)
@@ -704,6 +1053,7 @@ class LowLatencyInkCanvasView(
 
     private fun handlePrimaryDown(
         event: MotionEvent,
+        pointerIndex: Int,
         tool: ToolType,
         pageIndex: Int,
         pageX: Float,
@@ -788,14 +1138,15 @@ class LowLatencyInkCanvasView(
                 val targetX = if (snappedDoc != null) snappedDoc.first - placement.bounds.left else pageX
                 val targetY = if (snappedDoc != null) snappedDoc.second - placement.bounds.top else pageY
                 val (fx, fy) = if (snappedDoc != null) targetX to targetY else activeStabilizer.filter(targetX, targetY, event.eventTime)
-                val pressure = event.pressure.coerceIn(0.05f, 1f)
-                val tilt = event.getAxisValue(MotionEvent.AXIS_TILT)
-                val orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION)
+                val pressure = event.getPressure(pointerIndex).coerceIn(0.05f, 1f)
+                val tilt = event.getAxisValue(MotionEvent.AXIS_TILT, pointerIndex)
+                val orient = event.getAxisValue(MotionEvent.AXIS_ORIENTATION, pointerIndex)
                 activeRawPoints = mutableListOf(StrokePoint(fx, fy, pressure, tilt, orient, event.eventTime))
 
                 // Use Jetpack Ink 1.0 (~4ms front-buffered wet ink) for fast freehand solid strokes
-                // when ruler is not snapping & stabilization isn't heavy (prevents wet-vs-dry jump).
-                val useJetpackWet = !activeStrokeUsedRuler &&
+                // when fastLatencyMode is enabled, ruler is not snapping & stabilization isn't heavy.
+                val useJetpackWet = toolConfig.fastLatencyMode &&
+                    !activeStrokeUsedRuler &&
                     jetpackInkNativeAvailable &&
                     toolConfig.lineStyle == LineStyle.SOLID &&
                     toolConfig.stabilization <= 0.45f
@@ -1022,6 +1373,9 @@ class LowLatencyInkCanvasView(
                 eraserCursorPos = null
                 if (eraserHasMutated) {
                     eraserHasMutated = false
+                    if (toolConfig.autoDeselectEraser) {
+                        callbacks?.onEraserStrokeFinished()
+                    }
                 }
                 vectorCanvasView.invalidate()
             }
@@ -1221,6 +1575,19 @@ class LowLatencyInkCanvasView(
         return (sx / count) to (sy / count)
     }
 
+    private fun focusPointExcluding(event: MotionEvent, excludeIndex: Int): Pair<Float, Float> {
+        var sx = 0f
+        var sy = 0f
+        var included = 0
+        for (i in 0 until event.pointerCount) {
+            if (i == excludeIndex) continue
+            sx += event.getX(i)
+            sy += event.getY(i)
+            included++
+        }
+        return if (included > 0) (sx / included) to (sy / included) else focusPoint(event)
+    }
+
     private fun computeSelectionBoundsWithLock(): Pair<RectBounds, Boolean>? {
         if (selectedStrokeIds.isEmpty()) return null
         val page = pages.getOrElse(selectedPageIndex) { return null }
@@ -1296,6 +1663,13 @@ class LowLatencyInkCanvasView(
             strokeJoin = Paint.Join.ROUND
         }
         private val tapePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val hoverRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2f
+        }
+        private val hoverDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
         private val tapeStripePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0x44FFFFFF
             strokeWidth = 4f
@@ -1479,6 +1853,30 @@ class LowLatencyInkCanvasView(
             }
 
             canvas.restore()
+
+            // 12. Stylus Hover Cursor (subtle nib preview ring in view space)
+            if (toolConfig.stylusHoverCursorEnabled && !isReadOnlyMode) {
+                stylusHoverViewPos?.let { (hx, hy) ->
+                    val isEraser = toolConfig.activeTool == ToolType.ERASER
+                    val radius = if (isEraser) {
+                        (toolConfig.eraserSize * scaleFactor).coerceIn(10f, 64f)
+                    } else {
+                        val base = if (toolConfig.activeTool == ToolType.HIGHLIGHTER) toolConfig.highlighterSize else toolConfig.strokeSize
+                        (base * 0.5f * scaleFactor).coerceIn(5f, 34f)
+                    }
+                    val ringColor = if (isEraser) 0xAA6B7280.toInt() else {
+                        val c = if (toolConfig.activeTool == ToolType.HIGHLIGHTER) toolConfig.highlighterColorArgb.toInt() else toolConfig.colorArgb.toInt()
+                        val resolved = if (invertForDarkMode) PaperBackgroundRenderer.invertColorSmart(c) else c
+                        Color.argb(175, Color.red(resolved), Color.green(resolved), Color.blue(resolved))
+                    }
+                    hoverRingPaint.color = ringColor
+                    canvas.drawCircle(hx, hy, radius, hoverRingPaint)
+                    if (!isEraser) {
+                        hoverDotPaint.color = ringColor
+                        canvas.drawCircle(hx, hy, 2.2f, hoverDotPaint)
+                    }
+                }
+            }
         }
 
         private fun drawPageTablesVector(canvas: Canvas, page: NotePage) {

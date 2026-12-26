@@ -336,7 +336,7 @@ object SmartEraser {
         val out = ArrayList<InkStroke>(strokes.size)
 
         for (stroke in strokes) {
-            if (stroke.isLocked || !matchesFilter(stroke, filter) || !stroke.bounds.intersects(eraserBox)) {
+            if ((stroke.isLocked && !filter.eraseLocked) || !matchesFilter(stroke, filter) || !stroke.bounds.intersects(eraserBox)) {
                 out.add(stroke)
                 continue
             }
@@ -943,12 +943,17 @@ class ViewportTransformController(
         offsetY += dy
     }
 
-    fun clampToDocument(viewWidth: Float, viewHeight: Float, docBounds: RectBounds) {
+    fun clampToDocument(
+        viewWidth: Float,
+        viewHeight: Float,
+        docBounds: RectBounds,
+        topMarginPx: Float = 160f,
+    ) {
         if (viewWidth <= 0f || viewHeight <= 0f) return
         val scaledW = docBounds.width * scale
         val scaledH = docBounds.height * scale
         val marginX = viewWidth * 0.35f
-        val marginTop = 180f
+        val marginTop = topMarginPx.coerceAtLeast(80f)
         val marginBottom = viewHeight * 0.45f
 
         offsetX = if (scaledW <= viewWidth - 40f) {
@@ -976,5 +981,34 @@ class ViewportTransformController(
         val (l, t) = viewToPage(-paddingPx, -paddingPx)
         val (r, b) = viewToPage(viewWidth + paddingPx, viewHeight + paddingPx)
         return RectBounds(l, t, r, b)
+    }
+}
+
+/**
+ * Detects Notewise-style "Circle-to-Lasso" while holding Pen:
+ * if a drawn path forms a reasonably large closed loop enclosing >= 1 existing stroke,
+ * returns the enclosed stroke IDs so the user can immediately manipulate them without switching tools!
+ */
+object CircleToLassoDetector {
+    fun findEnclosedStrokes(
+        rawPoints: List<StrokePoint>,
+        existingStrokes: List<InkStroke>,
+    ): Set<String> {
+        if (rawPoints.size < 10 || existingStrokes.isEmpty()) return emptySet()
+        val bounds = RectBounds.fromPoints(rawPoints)
+        val maxDim = max(bounds.width, bounds.height)
+        if (maxDim < 48f || min(bounds.width, bounds.height) < 24f) return emptySet()
+
+        // Ensure loop is approximately closed (start & end close relative to loop size)
+        val gap = hypot(rawPoints.last().x - rawPoints.first().x, rawPoints.last().y - rawPoints.first().y)
+        if (gap > maxDim * 0.45f) return emptySet()
+
+        var perimeter = 0f
+        for (i in 1 until rawPoints.size) {
+            perimeter += hypot(rawPoints[i].x - rawPoints[i - 1].x, rawPoints[i].y - rawPoints[i - 1].y)
+        }
+        if (perimeter < 150f) return emptySet()
+
+        return LassoEngine.selectStrokesSmart(existingStrokes, rawPoints, LassoMode.FREEFORM)
     }
 }

@@ -49,7 +49,47 @@ data class EraserFilter(
     val eraseInk: Boolean = true,
     val eraseHighlighter: Boolean = true,
     val eraseShapes: Boolean = true,
+    val eraseLocked: Boolean = false,
 )
+
+@Serializable
+enum class OneFingerMode(val displayName: String, val subtitle: String) {
+    SCROLL("Scroll & Pan", "1 finger scrolls; stylus draws"),
+    DRAW("Draw", "1 finger draws; 2 fingers pan/zoom"),
+    IGNORE("Ignore", "Palm-proof; 2 fingers pan/zoom"),
+}
+
+@Serializable
+enum class StylusButtonAction(val displayName: String) {
+    SWITCH_ERASER("Switch to Eraser"),
+    SWITCH_LASSO("Switch to Lasso"),
+    LAST_TOOL("Last Used Tool"),
+    UNDO("Undo"),
+    NONE("None"),
+}
+
+@Serializable
+enum class StylusHoldAction(val displayName: String) {
+    TEMP_ERASER("Hold to Erase"),
+    TEMP_LASSO("Hold for Lasso"),
+    NONE("None"),
+}
+
+@Serializable
+enum class StylusTailAction(val displayName: String) {
+    ERASER("Eraser"),
+    LASSO("Lasso"),
+    HIGHLIGHTER("Highlighter"),
+    NONE("None"),
+}
+
+@Serializable
+enum class InsertPagePosition(val displayName: String) {
+    AFTER_CURRENT("After current page"),
+    BEFORE_CURRENT("Before current page"),
+    FIRST("First page"),
+    LAST("Last page"),
+}
 
 @Serializable
 enum class LassoMode(val displayName: String) {
@@ -346,6 +386,7 @@ data class ToolConfiguration(
     val postStrokeSmoothing: Float = 0.65f,
     val holdToDrawEnabled: Boolean = true,
     val scribbleToEraseEnabled: Boolean = true,
+    val circleToLassoEnabled: Boolean = true,
     val eraserMode: EraserMode = EraserMode.STROKE,
     val eraserFilter: EraserFilter = EraserFilter(),
     val autoDeselectEraser: Boolean = false,
@@ -353,7 +394,16 @@ data class ToolConfiguration(
     val activeShapeKind: ShapeKind = ShapeKind.RECTANGLE,
     val rulerMode: RulerMode = RulerMode.STRAIGHT_EDGE,
     val laserMode: LaserMode = LaserMode.LINE,
-    val fingerDrawingEnabled: Boolean = true,
+    val oneFingerMode: OneFingerMode = OneFingerMode.SCROLL,
+    val autoDetectStylus: Boolean = true,
+    val palmRejectionEnabled: Boolean = true,
+    val stylusHoverCursorEnabled: Boolean = true,
+    val fastLatencyMode: Boolean = true,
+    val stylusPrimaryAction: StylusButtonAction = StylusButtonAction.SWITCH_ERASER,
+    val stylusSecondaryAction: StylusButtonAction = StylusButtonAction.LAST_TOOL,
+    val stylusHoldAction: StylusHoldAction = StylusHoldAction.TEMP_ERASER,
+    val stylusTailAction: StylusTailAction = StylusTailAction.ERASER,
+    val hiddenTools: Set<ToolType> = emptySet(),
     val quickColors: List<Long> = listOf(
         0xFF1B1B1F,
         0xFF358DF1,
@@ -362,4 +412,6 @@ data class ToolConfiguration(
         0xFF9C4DF4,
     ),
     val quickSizes: List<Float> = listOf(2.0f, 4.0f, 7.5f),
-)
+) {
+    val fingerDrawingEnabled: Boolean get() = oneFingerMode == OneFingerMode.DRAW
+}

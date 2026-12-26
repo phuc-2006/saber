@@ -65,16 +65,12 @@ jobs:
           Bản dựng **100% Native Android (Kotlin + Jetpack Compose Material 3 + Jetpack Ink 1.0)** không sử dụng Flutter.
 
           - **Cài đặt (Android 10+ / API 29+)**: Tải file APK đính kèm bên dưới (Package ID `com.saber.android.native`, cài song song hoàn toàn độc lập, **không ghi đè** bản Saber Flutter cũ).
-          - **Nâng cấp nổi bật ở `v2.0.0-alpha02`**:
-            - **Mực Vector GPU sắc nét tuyệt đối (25%–1000% zoom)**: Loại bỏ hoàn toàn hiện tượng chữ mờ sau khi nhấc bút; vẽ ruy-băng biến thiên độ rộng mượt mà kèm LRU cache & viewport culling.
-            - **Bộ tối ưu nét chữ hậu xử lý (`StrokeOptimizer`)**: Lấy mẫu đều theo cung, làm mịn Gaussian không lệch pha giữ sắc góc nhọn/dấu tiếng Việt, vuốt thanh đậm tự nhiên & thanh trượt Post-Stroke Smoothing.
-            - **Thước tương tác không chặn bút**: Kéo thân thước bằng ngón tay, xoay 2 ngón, snap sát 3 cạnh ê-ke Set Square & thước đo độ 360°, đồng thời vẽ bút/ngón tay song song không bị chặn.
-            - **Cuộn đa trang liên tục**: Vuốt dọc/ngang mượt mà có quán tính `OverScroller`, viết trực tiếp lên mọi trang đang hiển thị & tải song song nhiều trang PDF.
-            - **Lasso nâng cấp hoàn chỉnh**: Chọn & chạm lại được nét đã khóa để **Mở khóa (Unlock)**, kéo góc co giãn (resize), xoay (rotate), sao chép/dán (Copy/Paste).
-            - **Thanh công cụ 16 công cụ chuẩn Notewise, Bảng & Chèn ảnh**: Đủ 16 công cụ, chèn/sửa bảng nhiều hàng cột, chèn ảnh từ thư viện, tự đóng Popover khi chạm canvas, Page Overview thu nhỏ trang thật & đổi tên ghi chú trực tiếp.
-            - **16 mẫu giấy cao cấp & 6 sắc giấy**: Bổ sung Narrow Ruled, Checklist, Weekly Planner, 6 màu giấy stationery, chọn hướng Dọc/Ngang.
-            - **Nhập Word (`.docx`) & PowerPoint (`.pptx`) 100% Offline**: Chuyển đổi tài liệu Word/Slide tiếng Việt ngay trên máy thành trang ghi chú sắc nét.
-          - **Kiểm chứng tự động**: 35/35 bài kiểm thử (gồm 7 luồng thao tác người dùng thật E2E & 6 kiểm thử UI/UX Skia Native), 0 lỗi Android Lint.
+          - **Nâng cấp nổi bật ở `v2.0.0-alpha03`**:
+            - **Phân biệt Bút cảm ứng & Tay chuẩn Tablet + Chống chạm lòng bàn tay thật**: Mặc định 1 ngón tay **Cuộn & Di chuyển màn hình (`Scroll & Pan`)** mượt có quán tính ngay cả khi đang chọn Bút; tì cổ tay/lòng bàn tay liên tục lên màn hình để viết nhiều chữ mà không hủy nét hay giật trang; chống chạm khi rê bút (`onHoverEvent`) + hiển thị con trỏ đầu bút; hỗ trợ nút sườn bút (nhấn giữ tẩy/lasso tạm thời, nhấn nhanh đổi công cụ) & đầu tẩy đuôi bút; 2 ngón luôn pan/zoom mượt ở mọi chế độ.
+            - **Giao diện 1 hàng tinh gọn chuẩn Notewise**: Giải phóng thêm >60dp diện tích trang giấy; tích hợp đầy đủ bảng **Bút cảm ứng & ngón tay**, menu **More (`•••`)**, menu **Chèn trang 4 vị trí (`+`)**, **Chuyển nhanh (`Quick Switcher`)**, **Sidebar tài liệu thu gọn**, **Tùy chỉnh thanh công cụ (`⚙️`)**, **Chế độ Chỉ đọc (`👁️`)**, thanh trượt trang mép phải và HUD góc dưới phải gọn gàng.
+            - **Nâng cấp Popover Bút & Tẩy**: Xem trước nét trên nền chấm bi, 3 thẻ đầu bút (`Fountain / Ballpoint / Brush`), **Vẽ vòng để khoanh vùng (`Circle-to-Lasso`)**, **Xóa đối tượng bị khóa (`Erase Locked Objects`)**, tự bỏ chọn tẩy sau khi nhấc bút & nút **Xóa trang hiện tại** (có Undo an toàn).
+            - **Kế thừa trọn vẹn `alpha02`**: Mực Vector GPU sắc nét tới 1000% zoom, `StrokeOptimizer`, Thước không chặn bút, Cuộn đa trang liên tục, Lasso mở khóa/co giãn/xoay, Bảng tương tác, Chèn ảnh, 16 mẫu giấy + 6 sắc giấy và Nhập Word (`.docx`) / PowerPoint (`.pptx`) 100% offline.
+          - **Kiểm chứng tự động**: **39/39 bài kiểm thử PASS** (gồm 10 luồng người dùng thật E2E & 6 kiểm thử UI/UX Skia Native), **0 lỗi Android Lint**.
           EOF
           sed -i "s|__RELEASE_TAG__|${RELEASE_TAG}|g" release-notes.md
 

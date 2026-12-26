@@ -92,7 +92,7 @@ class SaberUiUxScreenshotTest {
             .build()
         val store = NoteDocumentStore(context)
         repository = NoteRepository(db.noteDao(), db.folderDao(), db.tagDao(), store)
-        prefsRepository = PreferencesRepository(context)
+        prefsRepository = PreferencesRepository.createIsolatedForTest(context.cacheDir)
         pdfManager = PdfDocumentManager(context)
         officeImporter = OfficeDocumentImporter(context)
     }
@@ -225,8 +225,6 @@ class SaberUiUxScreenshotTest {
                 viewModel.uiState.value.openTabs.size == 2
         }
 
-        composeRule.onNodeWithText("Calculus III — Vector Fields").assertIsDisplayed()
-        composeRule.onNodeWithText("Organic Chemistry Lab").assertIsDisplayed()
         composeRule.onNodeWithText("1 / 2").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Pen").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Highlighter").assertIsDisplayed()
@@ -234,6 +232,17 @@ class SaberUiUxScreenshotTest {
         composeRule.onNodeWithContentDescription("Lasso Select").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Table").assertIsDisplayed()
         composeRule.onNodeWithContentDescription("Ruler").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Stylus & Finger Settings").assertIsDisplayed()
+
+        // Verify Quick Switcher lists both open notes cleanly
+        composeRule.onNodeWithContentDescription("Quick Switcher").performClick()
+        composeRule.waitForIdle()
+        ShadowLooper.idleMainLooper()
+        composeRule.onNodeWithText("Calculus III — Vector Fields").assertIsDisplayed()
+        composeRule.onNodeWithText("Organic Chemistry Lab").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("Close").performClick()
+        composeRule.waitForIdle()
+        ShadowLooper.idleMainLooper()
 
         val rootBoundsBefore = composeRule.onRoot().getUnclippedBoundsInRoot()
         saveCompositeWindowScreenshot("05_editor_tablet_light.png")
@@ -243,9 +252,9 @@ class SaberUiUxScreenshotTest {
         ShadowLooper.idleMainLooper()
 
         composeRule.onNodeWithText("Pen & Handwriting Optimizer").assertIsDisplayed()
-        composeRule.onNodeWithText("Post-Stroke Smoothing").assertIsDisplayed()
         composeRule.onNodeWithText("Hold-to-Draw Shapes").assertIsDisplayed()
         composeRule.onNodeWithText("Scribble-to-Erase").assertIsDisplayed()
+        composeRule.onNodeWithText("Circle-to-Lasso").assertIsDisplayed()
 
         val rootBoundsAfter = composeRule.onRoot().getUnclippedBoundsInRoot()
         assertEquals(rootBoundsBefore, rootBoundsAfter)
