@@ -25,6 +25,9 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="application/pdf" />
+                <data android:mimeType="application/octet-stream" android:pathPattern=".*\\.sbn2" />
+                <data android:mimeType="application/octet-stream" android:pathPattern=".*\\.sba" />
+                <data android:mimeType="application/octet-stream" android:pathPattern=".*\\.sda" />
             </intent-filter>
         </activity>
 

@@ -103,6 +103,7 @@ fun HomeScreen(
     windowWidthSizeClass: WindowWidthSizeClass,
     onOpenNote: (String) -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
+    externalUri: Uri? = null,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -149,6 +150,29 @@ fun HomeScreen(
             if (bytes != null) {
                 val name = uri.lastPathSegment?.substringAfterLast('/')?.substringBeforeLast('.') ?: "Imported Saber Note"
                 viewModel.importSbn2Bytes(bytes, name, currentFolderId, onOpenNote)
+            }
+        }
+    }
+    // Upstream #1176/#1460: files opened via VIEW intent (Files app,
+    // DingTalk, share sheets) arrive as externalUri. Route by mime/extension
+    // into the same import paths the pickers above use.
+    LaunchedEffect(externalUri) {
+        val uri = externalUri ?: return@LaunchedEffect
+        val path = uri.lastPathSegment?.substringAfterLast('/') ?: ""
+        val isPdf = path.endsWith(".pdf", ignoreCase = true) ||
+            context.contentResolver.getType(uri) == "application/pdf"
+        val isSaberFile = listOf(".sbn2", ".sba", ".sda").any { path.endsWith(it, ignoreCase = true) }
+        when {
+            isPdf -> {
+                val name = path.substringBeforeLast('.').ifBlank { "Imported PDF" }
+                viewModel.importPdf(uri, name, currentFolderId, onOpenNote)
+            }
+            isSaberFile -> {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null) {
+                    val name = path.substringBeforeLast('.').ifBlank { "Imported Saber Note" }
+                    viewModel.importSbn2Bytes(bytes, name, currentFolderId, onOpenNote)
+                }
             }
         }
     }
