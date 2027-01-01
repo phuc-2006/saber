@@ -79,23 +79,40 @@ class PdfDocumentManager @Inject constructor(
         ImportedImageResult(localPath = dest.absolutePath, width = w, height = h)
     }
 
+    /**
+     * Pure sizing helper (upstream #1516/#1266): inspect must not open
+     * every page of a 500+ page PDF just to learn page sizes. The first
+     * page's normalised size stands in for all pages; rendering uses
+     * each page's real aspect at draw time.
+     */
+    internal fun pageSizesFor(pageCount: Int, firstPageWidth: Float, firstPageHeight: Float): List<Pair<Float, Float>> {
+        val w = firstPageWidth.coerceAtLeast(1f)
+        val scale = 1000f / w
+        val size = 1000f to (firstPageHeight * scale)
+        return List(pageCount.coerceAtLeast(1)) { size }
+    }
+
     suspend fun inspectPdfFile(localPath: String): PdfImportResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = File(localPath)
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    val sizes = (0 until renderer.pageCount).map { idx ->
-                        renderer.openPage(idx).use { page ->
-                            val scale = 1000f / page.width.coerceAtLeast(1)
-                            1000f to (page.height * scale)
+            // Upstream #1266: a renderer-rejected page must degrade to a
+            // default A4 size instead of failing the whole import.
+            runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        val count = renderer.pageCount
+                        val sizes = if (count > 0) {
+                            renderer.openPage(0).use { first ->
+                                pageSizesFor(count, first.width.toFloat(), first.height.toFloat())
+                            }
+                        } else {
+                            pageSizesFor(1, 612f, 792f)
                         }
+                        PdfImportResult(localPath = localPath, pageCount = count.coerceAtLeast(1), pageSizes = sizes)
                     }
-                    PdfImportResult(
-                        localPath = localPath,
-                        pageCount = renderer.pageCount,
-                        pageSizes = sizes,
-                    )
                 }
+            }.getOrElse {
+                PdfImportResult(localPath = localPath, pageCount = 1, pageSizes = pageSizesFor(1, 612f, 792f))
             }
         }
     }

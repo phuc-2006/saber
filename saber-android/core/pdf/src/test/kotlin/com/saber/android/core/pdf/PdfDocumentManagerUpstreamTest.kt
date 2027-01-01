@@ -81,4 +81,16 @@ class PdfDocumentManagerUpstreamTest {
         val copied = pdfs.maxByOrNull { it.lastModified() }!!
         assertEquals(src.length(), copied.length())
     }
+    // Upstream #1516/#1266: inspect sizing must be O(1) in page count
+    // (first page stands in for all) and never produce an empty list.
+    @Test
+    fun pageSizesForScalesWithoutOpeningEveryPage() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val manager = PdfDocumentManager(context)
+        val sizes = manager.pageSizesFor(750, 612f, 792f)
+        assertEquals(750, sizes.size)
+        assertEquals(1000f, sizes.first().first, 0.001f)
+        assertEquals(792f * 1000f / 612f, sizes.first().second, 0.001f)
+        assertEquals(1, manager.pageSizesFor(0, 612f, 792f).size)
+    }
 }
