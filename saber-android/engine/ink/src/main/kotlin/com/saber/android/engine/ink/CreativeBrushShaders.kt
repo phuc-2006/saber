@@ -391,7 +391,7 @@ object CreativeBrushShaders {
         dx: Float,
         dy: Float,
     ): Float {
-        val p = pressure.coerceIn(0.15f, 1.25f)
+        val p = pressure.coerceIn(0.03f, 1.25f)
         val widthMultiplier = when (toolType) {
             ToolType.BRUSH_PEN -> 0.34f + p * 1.18f
             ToolType.CALLIGRAPHY -> {

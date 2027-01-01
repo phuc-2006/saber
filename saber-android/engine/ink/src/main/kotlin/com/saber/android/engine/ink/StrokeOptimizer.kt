@@ -171,7 +171,7 @@ object StrokeOptimizer {
         pressureEnabled: Boolean,
     ): List<StrokePoint> {
         if (!pressureEnabled || points.size < 3) return points
-        val raw = FloatArray(points.size) { points[it].pressure.coerceIn(0.15f, 1.25f) }
+        val raw = FloatArray(points.size) { points[it].pressure.coerceIn(0.03f, 1.25f) }
         val sm = raw.copyOf()
         repeat(2) {
             val prev = sm.copyOf()
@@ -309,7 +309,7 @@ object StrokeOptimizer {
 
         val rawPressures = FloatArray(points.size)
         if (hasRealPressure) {
-            for (i in points.indices) rawPressures[i] = points[i].pressure.coerceIn(0.15f, 1.0f)
+            for (i in points.indices) rawPressures[i] = points[i].pressure.coerceIn(0.03f, 1.0f)
         } else {
             // Synthesize natural velocity-responsive ink flow (slower = fuller, faster = sleeker)
             for (i in points.indices) {

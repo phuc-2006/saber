@@ -568,6 +568,27 @@ class InkEngineToolsTest {
         assertEquals("ribbon outline self-intersects", 0, countSegmentCrossings(outline))
     }
 
+    // Upstream #1669: the lightest real stylus touch must be able to
+    // stay thin. Ribbon width at pressure 0.03 (lightest touch) must
+    // be well under half the width at pressure 0.9 on the same pen.
+    @Test
+    fun fountainRibbonLightTouchIsMuchThinnerThanFirmTouch() {
+        fun ribbonWidthAt(pressure: Float): Float {
+            val pts = (0..20).map { i ->
+                StrokePoint(x = 100f + i * 10f, y = 200f, pressure = pressure, timestampMs = i * 16L)
+            }
+            val outline = CreativeBrushShaders.ribbonOutlinePoints(pts, 5f, ToolType.FOUNTAIN_PEN)
+            val ys = outline.map { it.second }
+            return (ys.max() - ys.min())
+        }
+        val light = ribbonWidthAt(0.03f)
+        val firm = ribbonWidthAt(0.9f)
+        assertTrue(
+            "Lightest touch ribbon ($light) must be <50% of firm ribbon ($firm)",
+            light < firm * 0.5f,
+        )
+    }
+
     private fun countSegmentCrossings(polyline: List<Pair<Float, Float>>): Int {
         fun cross(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): Float =
             (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
