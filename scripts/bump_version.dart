@@ -158,8 +158,9 @@ Future<void> updateAllFiles() async {
     // Only roll the year forward on a real version bump. Rewriting it
     // unconditionally makes the version check fail every January even
     // when no release happened.
-    RegExp(r'buildYear = .+;'):
-        'buildYear = ${versionChanged ? DateTime.now().year : old_version_file.buildYear};',
+    RegExp(r'buildYear = .+;'): versionChanged
+        ? 'buildYear = ${DateTime.now().year};'
+        : 'buildYear = ${old_version_file.buildYear};',
   });
 
   // update pubspec
