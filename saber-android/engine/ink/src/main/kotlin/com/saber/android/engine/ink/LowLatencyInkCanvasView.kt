@@ -194,6 +194,10 @@ class LowLatencyInkCanvasView(
     private var stylusHoverViewPos: Pair<Float, Float>? = null
     private var prevHoverButtonState = 0
     private var prevTouchButtonState = 0
+    // Upstream #1692: set while the barrel button is held after a hover
+    // edge already fired a non-eraser button action (e.g. UNDO); the
+    // held press must not re-resolve as TEMP_ERASER on the next tip-down.
+    private var hoverButtonPressConsumed = false
 
     // Interactive Ruler drag / 2-finger rotate state (strictly body-only for fingers!)
     private var isDraggingRuler = false
@@ -517,7 +521,7 @@ class LowLatencyInkCanvasView(
                 StylusTailAction.NONE -> null
             }
         }
-        if ((event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0) {
+        if ((event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 && !hoverButtonPressConsumed) {
             return when (toolConfig.stylusHoldAction) {
                 StylusHoldAction.TEMP_ERASER -> ToolType.ERASER
                 StylusHoldAction.TEMP_LASSO -> ToolType.LASSO
@@ -537,10 +541,12 @@ class LowLatencyInkCanvasView(
         val buttons = event.buttonState
         val newlyPressed = buttons and prevHoverButtonState.inv()
         prevHoverButtonState = buttons
+        if ((buttons and MotionEvent.BUTTON_STYLUS_PRIMARY) == 0) hoverButtonPressConsumed = false
         if ((newlyPressed and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 &&
             toolConfig.stylusPrimaryAction != StylusButtonAction.NONE
         ) {
             callbacks?.onStylusButtonAction(toolConfig.stylusPrimaryAction)
+            hoverButtonPressConsumed = true
         } else if ((newlyPressed and MotionEvent.BUTTON_STYLUS_SECONDARY) != 0 &&
             toolConfig.stylusSecondaryAction != StylusButtonAction.NONE
         ) {
@@ -891,7 +897,9 @@ class LowLatencyInkCanvasView(
                     // silently continuing to draw with the tool cached at DOWN.
                     val newlyPressed = event.buttonState and prevTouchButtonState.inv()
                     prevTouchButtonState = event.buttonState
+                    if ((event.buttonState and MotionEvent.BUTTON_STYLUS_PRIMARY) == 0) hoverButtonPressConsumed = false
                     val wantsErase = (newlyPressed and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 &&
+                        !hoverButtonPressConsumed &&
                         toolConfig.stylusHoldAction == StylusHoldAction.TEMP_ERASER
                     if (wantsErase && activePointerTool != ToolType.ERASER) {
                         cancelActiveDrawing(event)
@@ -1980,6 +1988,7 @@ class LowLatencyInkCanvasView(
                     strokeSize = brushSize,
                     lineStyle = toolConfig.lineStyle,
                     pressureEnabled = toolConfig.pressureEnabled && !activeStrokeUsedRuler,
+                    smoothingStrength = toolConfig.postStrokeSmoothing,
                 )
             }
 
