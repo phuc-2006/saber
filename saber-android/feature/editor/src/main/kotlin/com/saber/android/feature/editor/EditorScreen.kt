@@ -187,6 +187,7 @@ fun EditorScreen(
                     accentColor = primaryColorInt,
                     pillColor = pillBgInt,
                     readOnlyMode = uiState.isReadOnly,
+                    isLoaded = uiState.isLoaded,
                 )
             },
         )

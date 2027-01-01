@@ -14,6 +14,7 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.LruCache
 import com.saber.android.core.model.NoteDocument
 import com.saber.android.core.model.ToolType
@@ -163,6 +164,21 @@ class PdfDocumentManager @Inject constructor(
     }
 
     suspend fun exportNoteToPdf(document: NoteDocument): File = withContext(Dispatchers.IO) {
+        // Upstream #1409: display-off/suspend mid-export must not kill
+        // the CPU work. Hold a partial wakelock for the export with a
+        // hard timeout so a stuck export can never drain the battery.
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK, "saber:pdf-export",
+        ).apply { setReferenceCounted(false); acquire(5 * 60 * 1000L) }
+        try {
+            exportNoteToPdfLocked(document)
+        } finally {
+            if (wakeLock.isHeld) wakeLock.release()
+        }
+    }
+
+    private suspend fun exportNoteToPdfLocked(document: NoteDocument): File = withContext(Dispatchers.IO) {
         val safeName = document.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { document.id }
         val outFile = File(exportsDir, "$safeName.pdf")
         val pdfDoc = PdfDocument()

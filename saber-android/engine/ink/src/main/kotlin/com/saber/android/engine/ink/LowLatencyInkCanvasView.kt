@@ -115,6 +115,7 @@ class LowLatencyInkCanvasView(
     private var toolConfig: ToolConfiguration = ToolConfiguration()
     private var invertForDarkMode: Boolean = false
     private var isReadOnlyMode: Boolean = false
+    private var isDocumentLoaded: Boolean = true
     private var selectedStrokeIds: Set<String> = emptySet()
     private var selectedPageIndex: Int = 0
     private var rulerState: RulerState = RulerState()
@@ -413,6 +414,7 @@ class LowLatencyInkCanvasView(
         accentColor: Int = primaryAccentColor,
         pillColor: Int = pillSurfaceColor,
         readOnlyMode: Boolean = false,
+        isLoaded: Boolean = true,
     ) {
         val pagesChanged = pages !== documentPages || canvasMode != mode
         val visualChanged = pagesChanged ||
@@ -438,6 +440,7 @@ class LowLatencyInkCanvasView(
         toolConfig = toolConfiguration
         invertForDarkMode = invertDark
         isReadOnlyMode = readOnlyMode
+        isDocumentLoaded = isLoaded
         selectedStrokeIds = selectedIds
         selectedPageIndex = selectedOnPageIndex.coerceIn(0, pages.lastIndex)
         if (!isDraggingRuler) {
@@ -566,6 +569,9 @@ class LowLatencyInkCanvasView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Upstream #907: while openNote() is still loading, ink input must
+        // not start a stroke that the late load then overwrites.
+        if (!isDocumentLoaded) return false
         predictor?.record(event)
         val actionMasked = event.actionMasked
         val pointerCount = event.pointerCount
