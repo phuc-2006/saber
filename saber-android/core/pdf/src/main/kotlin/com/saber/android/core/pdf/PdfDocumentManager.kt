@@ -174,13 +174,19 @@ class PdfDocumentManager @Inject constructor(
                 val canvas = pdfPage.canvas
                 canvas.drawColor(page.backgroundColorArgb.toInt())
 
-                // 1. Underlying PDF / imported Office document background
+                // 1. Underlying PDF / imported Office document background.
+                // Upstream #1520: a missing/unrenderable background must
+                // fail loudly — silently skipping it writes blank pages.
                 val pdfSrc = document.pdfSourcePath
                 val pdfIdx = page.pdfPageIndex
                 if (pdfSrc != null && pdfIdx != null) {
-                    renderPageBitmap(pdfSrc, pdfIdx, page.width.toInt(), invertForDarkMode = false)?.let { bmp ->
-                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, page.width, page.height), null)
-                    }
+                    val bmp = renderPageBitmap(
+                        pdfSrc, pdfIdx, page.width.toInt().coerceAtLeast(1600),
+                        invertForDarkMode = false,
+                    ) ?: throw IllegalStateException(
+                        "Cannot render PDF page $pdfIdx from $pdfSrc for export",
+                    )
+                    canvas.drawBitmap(bmp, null, RectF(0f, 0f, page.width, page.height), null)
                 }
 
                 // 2. Embedded images
