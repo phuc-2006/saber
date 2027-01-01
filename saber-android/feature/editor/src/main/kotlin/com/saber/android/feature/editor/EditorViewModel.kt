@@ -1250,6 +1250,28 @@ class EditorViewModel @Inject constructor(
             }
         }
     }
+    // Upstream #1780: PNG export did not exist; the share sheet never
+    // appeared. Export the current page bitmap (PDF background if the
+    // page has one, else a paper-coloured canvas with ink re-drawn by
+    // the caller-visible page bitmaps map) as PNG and hand it to the
+    // same share path as PDF/.sbn2.
+    fun exportToPng(onReady: (File) -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val state = _uiState.value
+                val file = pdfManager.exportPageBitmapToPng(
+                    document = state.document,
+                    pageIndex = state.currentPageIndex,
+                    fallbackBitmap = state.pdfPageBitmap,
+                    invertForDarkMode = darkModeActive && state.document.darkModeAutoInvert,
+                )
+                _uiState.update { it.copy(statusMessage = "Exported ${file.name}") }
+                onReady(file)
+            }.onFailure {
+                _uiState.update { st -> st.copy(statusMessage = "PNG export failed: ${it.localizedMessage}") }
+            }
+        }
+    }
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }

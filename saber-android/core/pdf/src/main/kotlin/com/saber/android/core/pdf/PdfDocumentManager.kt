@@ -162,6 +162,28 @@ class PdfDocumentManager @Inject constructor(
             rendered
         }
     }
+    /**
+     * Upstream #1780: PNG export path. Renders the given page bitmap
+     * (or a fresh render of its PDF background) to a PNG file in the
+     * exports dir so callers can share/save it like PDF/.sbn2.
+     */
+    suspend fun exportPageBitmapToPng(
+        document: NoteDocument,
+        pageIndex: Int,
+        fallbackBitmap: Bitmap?,
+        invertForDarkMode: Boolean = false,
+    ): File = withContext(Dispatchers.IO) {
+        val page = document.pages.getOrElse(pageIndex) { document.pages.first() }
+        val bmp = fallbackBitmap ?: document.pdfSourcePath?.let { src ->
+            page.pdfPageIndex?.let { pdfIdx ->
+                renderPageBitmap(src, pdfIdx, page.width.toInt().coerceAtLeast(1600), invertForDarkMode)
+            }
+        } ?: throw IllegalStateException("No rendered page available to export as PNG")
+        val safe = document.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { document.id }
+        val out = File(exportsDir, "${safe}_p${pageIndex + 1}.png")
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        out
+    }
 
     suspend fun exportNoteToPdf(document: NoteDocument): File = withContext(Dispatchers.IO) {
         // Upstream #1409: display-off/suspend mid-export must not kill

@@ -93,4 +93,22 @@ class PdfDocumentManagerUpstreamTest {
         assertEquals(792f * 1000f / 612f, sizes.first().second, 0.001f)
         assertEquals(1, manager.pageSizesFor(0, 612f, 792f).size)
     }
+
+    // Upstream #1780: PNG export must produce a real PNG file on disk.
+    @Test
+    fun exportPageBitmapToPngWritesPngFile() = runBlocking {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val manager = PdfDocumentManager(context)
+        val bmp = android.graphics.Bitmap.createBitmap(64, 48, android.graphics.Bitmap.Config.ARGB_8888)
+        bmp.eraseColor(android.graphics.Color.WHITE)
+        val doc = NoteDocument(
+            id = "png-export",
+            title = "PNG Export",
+            pages = listOf(NotePage(index = 0, width = 1000f, height = 1294f)),
+        )
+        val out = manager.exportPageBitmapToPng(doc, 0, bmp)
+        assertTrue(out.exists() && out.length() > 0)
+        val decoded = android.graphics.BitmapFactory.decodeFile(out.absolutePath)
+        assertTrue(decoded != null && decoded.width == 64 && decoded.height == 48)
+    }
 }
