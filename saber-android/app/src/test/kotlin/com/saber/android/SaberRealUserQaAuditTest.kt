@@ -29,6 +29,7 @@ import com.saber.android.core.model.PaperColorPreset
 import com.saber.android.core.model.PaperTemplate
 import com.saber.android.core.model.RulerMode
 import com.saber.android.core.model.StrokePoint
+import com.saber.android.core.model.StylusButtonAction
 import com.saber.android.core.model.ToolType
 import com.saber.android.core.pdf.OfficeDocumentImporter
 import com.saber.android.core.pdf.PdfDocumentManager
@@ -969,6 +970,72 @@ class SaberRealUserQaAuditTest {
             strokesBeforePinch,
             vm.uiState.value.currentPage.strokes.size,
         )
+    }
+
+    // Upstream #1692: hover barrel-button edge already consumed the press
+    // for a non-eraser action (UNDO). Touching down while the button is
+    // STILL HELD must draw with the pen, not erase via TEMP_ERASER.
+    @Test
+    @Config(qualifiers = "w1024dp-h700dp-xhdpi")
+    fun journey13_upstream1692_hoverUndoButtonStillHeldDrawsNotEraser() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Upstream 1692 hover undo QA",
+                canvasMode = CanvasMode.PAGED_VERTICAL,
+                paperTemplate = PaperTemplate.COLLEGE_LTR,
+            )
+        }
+        val vm = mountEditor(noteId, dark = false)
+        val canvasView = findInkCanvasView()!!
+        val baseX = canvasView.offsetX + 180f * canvasView.scaleFactor
+        val baseY = canvasView.offsetY + 260f * canvasView.scaleFactor
+        val s = canvasView.scaleFactor
+
+        vm.updateToolConfig { it.copy(stylusPrimaryAction = StylusButtonAction.UNDO) }
+        waitUntilSettled { vm.uiState.value.toolConfig.stylusPrimaryAction == StylusButtonAction.UNDO }
+
+        // Draw stroke A with the pen.
+        dispatchTouchStrokeThroughRoot(
+            points = (0..16).map { i -> (baseX + i * 18f * s) to (baseY + sin(i / 16f * PI * 2).toFloat() * 18f * s) },
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+        )
+        waitUntilSettled { vm.uiState.value.currentPage.strokes.size == 1 }
+        assertEquals(ToolType.FOUNTAIN_PEN, vm.uiState.value.toolConfig.activeTool)
+
+        // Hover-press barrel button: edge fires UNDO and pops stroke A,
+        // but the button remains held (no hover event clears it).
+        val hoverTime = SystemClock.uptimeMillis()
+        composeRule.runOnUiThread {
+            val hoverEv = buildSinglePointerEvent(
+                hoverTime, MotionEvent.ACTION_HOVER_MOVE,
+                baseX + 60f * s, baseY,
+                MotionEvent.TOOL_TYPE_STYLUS,
+                MotionEvent.BUTTON_STYLUS_PRIMARY,
+            )
+            canvasView.dispatchGenericMotionEvent(hoverEv)
+            hoverEv.recycle()
+        }
+        composeRule.waitForIdle()
+        ShadowLooper.idleMainLooper()
+        waitUntilSettled { vm.uiState.value.currentPage.strokes.isEmpty() }
+
+        // Touch down WITH the barrel button still held. Since the hover
+        // edge already consumed this press for UNDO, this stroke must
+        // DRAW (new stroke B) — TEMP_ERASER must not engage until the
+        // button is released and pressed again.
+        val y2 = baseY + 120f * s
+        dispatchTouchStrokeThroughRoot(
+            points = (0..12).map { i -> (baseX + i * 18f * s) to y2 },
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+            buttonState = MotionEvent.BUTTON_STYLUS_PRIMARY,
+        )
+        waitUntilSettled(timeoutMs = 3_000L) { vm.uiState.value.currentPage.strokes.isNotEmpty() }
+        assertEquals(
+            "Stroke drawn while hover-UNDO button still held must commit as pen ink, not erase",
+            1,
+            vm.uiState.value.currentPage.strokes.size,
+        )
+        assertEquals(ToolType.FOUNTAIN_PEN, vm.uiState.value.toolConfig.activeTool)
     }
 
 

@@ -450,6 +450,171 @@ class InkEngineToolsTest {
         assertTrue(CircleToLassoDetector.findEnclosedStrokes(tinyO, listOf(existing)).isEmpty())
     }
 
+    @Test
+    fun livePreviewSmoothingResamplesSlowThickCurveWithoutWildRibbonFlicker() {
+        // Slow thick arc drawn at high digitizer rate: centre (200,200), radius 60,
+        // ~0.35px sample spacing with perpendicular hand tremor. The raw live ribbon
+        // fed these near-duplicate points straight into the outline builder, so its
+        // normals (and tip tangent) swung wildly sample-to-sample -> visible flicker.
+        val raw = buildList {
+            val steps = 600
+            for (i in 0..steps) {
+                val a = (i.toDouble() / steps) * (PI * 0.9)
+                val tremor = 1.4 * sin(i * 0.35) + 0.8 * sin(i * 1.7 + 1.3)
+                val r = 60.0 + tremor
+                add(
+                    StrokePoint(
+                        x = (200.0 + r * cos(a)).toFloat(),
+                        y = (200.0 + r * sin(a)).toFloat(),
+                        pressure = 1.0f,
+                        timestampMs = i * 8L,
+                    ),
+                )
+            }
+        }
+        val size = 12f
+
+        val preview = CreativeBrushShaders.smoothPreviewPoints(
+            points = raw,
+            toolType = ToolType.FOUNTAIN_PEN,
+            strokeSize = size,
+            strength = 0.65f,
+            pressureEnabled = true,
+        )
+
+        // Dedupe + arc-length resampling collapses the near-duplicate cluster; the preview
+        // refinement may add back evenly spaced points, but the count stays well below the
+        // raw dense sampling (and every spacing is arc-length based, not jitter based).
+        assertTrue("preview size ${preview.size} should be < raw ${raw.size}", preview.size < raw.size)
+        // Arc-length collapse: 601 raw samples (~0.35px apart) -> ~308 preview points
+        // (~0.7px effective spacing after Chaikin), i.e. roughly half the dense count.
+        assertTrue(
+            "preview size ${preview.size} should be <= raw * 0.6 (${raw.size * 0.6})",
+            preview.size <= raw.size * 0.6,
+        )
+
+        // Endpoints stay anchored to the real stroke ends (no phase shift / drift).
+        assertTrue(
+            "first endpoint drifted: ${hypot(preview.first().x - raw.first().x, preview.first().y - raw.first().y)}px",
+            hypot(preview.first().x - raw.first().x, preview.first().y - raw.first().y) <= 2f,
+        )
+        assertTrue(
+            "last endpoint drifted: ${hypot(preview.last().x - raw.last().x, preview.last().y - raw.last().y)}px",
+            hypot(preview.last().x - raw.last().x, preview.last().y - raw.last().y) <= 2f,
+        )
+
+        // Tremor attenuated vs the raw samples (deviation from the ideal arc).
+        // Endpoints are excluded: they are pinned by design and keep their tremor.
+        // Mean/RMS are asserted (not just max): the raw tremor has a low-frequency lobe
+        // the corner-preserving kernel intentionally retains, but the high-frequency
+        // sample-to-sample jitter that made the ribbon flicker must drop materially.
+        fun radialDeviations(pts: List<StrokePoint>): List<Double> {
+            val interior = if (pts.size > 4) pts.subList(1, pts.lastIndex) else pts
+            return interior.map { pt ->
+                abs(hypot((pt.x - 200.0).toDouble(), (pt.y - 200.0).toDouble()) - 60.0)
+            }
+        }
+        fun meanOf(values: List<Double>): Double = values.sum() / values.size
+        fun rmsOf(values: List<Double>): Double =
+            kotlin.math.sqrt(values.sumOf { it * it } / values.size)
+        val rawDevs = radialDeviations(raw)
+        val previewDevs = radialDeviations(preview)
+        assertTrue(
+            "preview mean deviation ${meanOf(previewDevs)} should be < raw ${meanOf(rawDevs)} * 0.85",
+            meanOf(previewDevs) < meanOf(rawDevs) * 0.85,
+        )
+        assertTrue(
+            "preview RMS deviation ${rmsOf(previewDevs)} should be < raw ${rmsOf(rawDevs)} * 0.9",
+            rmsOf(previewDevs) < rmsOf(rawDevs) * 0.9,
+        )
+        assertTrue(
+            "preview max deviation ${previewDevs.max()} should stay below raw ${rawDevs.max()}",
+            previewDevs.max() < rawDevs.max(),
+        )
+        // No wild tangent reversals left in the preview centerline. Raw dense samples
+        // reverse constantly (min turn cos ~ -0.85, ~50% of turns negative); the preview
+        // must eliminate every reversal (min cos > 0.5, i.e. no turn sharper than ~60deg).
+        fun minTurnCos(pts: List<StrokePoint>): Float {
+            var worst = 1f
+            for (i in 1 until pts.lastIndex) {
+                val v1x = pts[i].x - pts[i - 1].x
+                val v1y = pts[i].y - pts[i - 1].y
+                val v2x = pts[i + 1].x - pts[i].x
+                val v2y = pts[i + 1].y - pts[i].y
+                val l1 = hypot(v1x, v1y)
+                val l2 = hypot(v2x, v2y)
+                if (l1 > 1e-4f && l2 > 1e-4f) {
+                    worst = minOf(worst, (v1x * v2x + v1y * v2y) / (l1 * l2))
+                }
+            }
+            return worst
+        }
+        assertTrue("raw baseline min turn cos ${minTurnCos(raw)} should be negative", minTurnCos(raw) < 0f)
+        assertTrue("preview min turn cos ${minTurnCos(preview)} should stay > 0.5", minTurnCos(preview) > 0.5f)
+
+        // Ribbon outline (the exact geometry drawLivePreviewStroke fills): finite,
+        // bounded around the arc, and free of self-intersections.
+        val outline = CreativeBrushShaders.ribbonOutlinePoints(preview, size, ToolType.FOUNTAIN_PEN)
+        assertTrue(outline.isNotEmpty())
+        for ((ox, oy) in outline) {
+            assertTrue("non-finite outline point ($ox,$oy)", ox.isFinite() && oy.isFinite())
+        }
+        val minX = outline.minOf { it.first }
+        val maxX = outline.maxOf { it.first }
+        val minY = outline.minOf { it.second }
+        val maxY = outline.maxOf { it.second }
+        assertTrue("outline X bounds [$minX,$maxX] escaped arc+strokeSize", minX >= 200f - 60f - size && maxX <= 200f + 60f + size)
+        assertTrue("outline Y bounds [$minY,$maxY] escaped arc+strokeSize", minY >= 200f - 60f - size && maxY <= 200f + 60f + size)
+        assertEquals("ribbon outline self-intersects", 0, countSegmentCrossings(outline))
+    }
+
+    // Upstream #1669: the lightest real stylus touch must be able to
+    // stay thin. Ribbon width at pressure 0.03 (lightest touch) must
+    // be well under half the width at pressure 0.9 on the same pen.
+    @Test
+    fun fountainRibbonLightTouchIsMuchThinnerThanFirmTouch() {
+        fun ribbonWidthAt(pressure: Float): Float {
+            val pts = (0..20).map { i ->
+                StrokePoint(x = 100f + i * 10f, y = 200f, pressure = pressure, timestampMs = i * 16L)
+            }
+            val outline = CreativeBrushShaders.ribbonOutlinePoints(pts, 5f, ToolType.FOUNTAIN_PEN)
+            val ys = outline.map { it.second }
+            return (ys.max() - ys.min())
+        }
+        val light = ribbonWidthAt(0.03f)
+        val firm = ribbonWidthAt(0.9f)
+        assertTrue(
+            "Lightest touch ribbon ($light) must be <50% of firm ribbon ($firm)",
+            light < firm * 0.5f,
+        )
+    }
+
+    private fun countSegmentCrossings(polyline: List<Pair<Float, Float>>): Int {
+        fun cross(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): Float =
+            (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        var crossings = 0
+        val segCount = polyline.size - 1
+        for (i in 0 until segCount) {
+            val (ax, ay) = polyline[i]
+            val (bx, by) = polyline[i + 1]
+            for (j in i + 2 until segCount) {
+                if (i == 0 && j == segCount - 1) continue
+                val (cx, cy) = polyline[j]
+                val (dx, dy) = polyline[j + 1]
+                val d1 = cross(cx, cy, dx, dy, ax, ay)
+                val d2 = cross(cx, cy, dx, dy, bx, by)
+                val d3 = cross(ax, ay, bx, by, cx, cy)
+                val d4 = cross(ax, ay, bx, by, dx, dy)
+                if (((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+                    ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0))
+                ) {
+                    crossings++
+                }
+            }
+        }
+        return crossings
+    }
+
     private fun makeStroke(
         id: String,
         points: List<StrokePoint>,

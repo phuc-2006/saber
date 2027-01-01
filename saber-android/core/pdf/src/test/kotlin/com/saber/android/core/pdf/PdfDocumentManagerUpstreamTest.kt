@@ -111,4 +111,14 @@ class PdfDocumentManagerUpstreamTest {
         val decoded = android.graphics.BitmapFactory.decodeFile(out.absolutePath)
         assertTrue(decoded != null && decoded.width == 64 && decoded.height == 48)
     }
+    // Upstream #1672: export decode must downsample large images.
+    @Test
+    fun sampleSizeForBoundsDecodedImage() {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val manager = PdfDocumentManager(context)
+        assertEquals(1, manager.sampleSizeFor(400, 300, 400, 300))
+        assertEquals(8, manager.sampleSizeFor(4000, 3000, 500, 375))
+        assertEquals(16, manager.sampleSizeFor(8000, 6000, 500, 375))
+        assertEquals(1, manager.sampleSizeFor(0, 0, 100, 100))
+    }
 }

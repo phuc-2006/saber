@@ -2,6 +2,13 @@ package com.saber.android.core.database
 
 import android.content.Context
 import androidx.room.Room
+import com.saber.android.core.model.InkStroke
+import com.saber.android.core.model.NoteDocument
+import com.saber.android.core.model.NotePage
+import com.saber.android.core.model.PaperTemplate
+import com.saber.android.core.model.StrokePoint
+import com.saber.android.core.model.ToolType
+import com.saber.android.core.sbncodec.Sbn2Codec
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -155,5 +162,61 @@ class SaberDatabaseTest {
         val reimported = repo.loadDocument(importedId)
         assertEquals("Reimported Welcome", reimported.title)
         assertEquals(loaded.pages.size, reimported.pages.size)
+    }
+
+    @Test
+    fun importFromSbn2BytesPreservesStrokesForSbaArchive() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = NoteDocumentStore(context)
+        val repo = NoteRepository(noteDao, folderDao, tagDao, store)
+        val original = NoteDocument(
+            id = "doc-sba-import-1",
+            title = "Sba Import",
+            lastViewedPageIndex = 1,
+            pages = listOf(
+                NotePage(
+                    index = 0,
+                    strokes = listOf(
+                        InkStroke(
+                            id = "s1",
+                            pageIndex = 0,
+                            toolType = ToolType.FOUNTAIN_PEN,
+                            colorArgb = 0xFF358DF1,
+                            size = 4.5f,
+                            points = listOf(
+                                StrokePoint(10f, 20f, 0.3f),
+                                StrokePoint(50.5f, 80.25f, 0.7f),
+                                StrokePoint(120f, 140f, 0.9f),
+                            ),
+                        ),
+                    ),
+                ),
+                NotePage(
+                    index = 1,
+                    strokes = listOf(
+                        InkStroke(
+                            id = "s2",
+                            pageIndex = 1,
+                            toolType = ToolType.PENCIL,
+                            colorArgb = 0xFF222222,
+                            size = 3f,
+                            points = listOf(
+                                StrokePoint(15f, 25f, 0.6f),
+                                StrokePoint(95f, 125f, 0.4f),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+        )
+        val sbaBytes = Sbn2Codec.writeSba(original)
+        assertTrue(sbaBytes[0] == 'P'.code.toByte() && sbaBytes[1] == 'K'.code.toByte())
+        val importedId = repo.importSbn2(sbaBytes, title = "Imported Sba")
+        val imported = repo.loadDocument(importedId)
+        assertEquals(2, imported.pages.size)
+        assertEquals(1, imported.pages[0].strokes.size)
+        assertEquals(ToolType.FOUNTAIN_PEN, imported.pages[0].strokes[0].toolType)
+        assertEquals(50.5f, imported.pages[0].strokes[0].points[1].x, 0.01f)
+        assertEquals(1, imported.pages[1].strokes.size)
     }
 }
