@@ -66,6 +66,124 @@ object StrokeOptimizer {
         return adaptiveThin(withPressure, maxDev = 0.09f + (1f - clampedStrength) * 0.06f)
     }
 
+    /**
+     * Live-preview variant of [optimize]: same dedupe + arc-length resample + corner-preserving
+     * smoothing, but pressure is only lightly box-smoothed (no velocity synthesis and no end
+     * taper — the live tip must extend to the newest sample at full width, and the committed
+     * stroke re-derives its pressure profile anyway). Endpoints are pinned exactly.
+     */
+    fun smoothPreviewPoints(
+        rawPoints: List<StrokePoint>,
+        toolType: ToolType,
+        strokeSize: Float,
+        strength: Float = 0.65f,
+        pressureEnabled: Boolean = true,
+    ): List<StrokePoint> {
+        if (rawPoints.size <= 2) return rawPoints
+        val clampedStrength = strength.coerceIn(0f, 1f)
+        if (clampedStrength < 0.05f) return rawPoints
+
+        val deduped = deduplicate(rawPoints, minDist = 0.5f)
+        if (deduped.size <= 2) return deduped
+
+        val targetStep = (strokeSize * 0.45f).coerceIn(1.2f, 3.2f)
+        val resampled = resampleByArcLength(deduped, targetStep)
+        if (resampled.size <= 2) return resampled
+
+        val passes = when {
+            clampedStrength < 0.4f -> 1
+            clampedStrength < 0.78f -> 2
+            else -> 3
+        }
+        var smoothed = resampled
+        repeat(passes) {
+            smoothed = zeroPhaseCornerPreservingSmooth(smoothed, alpha = 0.34f + clampedStrength * 0.36f)
+        }
+
+        val refined = if (smoothed.size >= 4) chaikinCornerCut(smoothed) else smoothed
+        // Ribbon outlines fold wherever the centreline wiggles at a scale below the stroke
+        // width. Enforce a minimum segment length tied to the half-width (same idea as
+        // adaptiveThin for committed strokes, but spacing-based) so the preview outline
+        // stays a simple polygon.
+        val thinned = thinByMinSegment(refined, minSegment = (strokeSize * 0.42f).coerceIn(2.5f, 6f))
+
+        return smoothPressureLight(thinned, pressureEnabled)
+    }
+
+    private fun thinByMinSegment(points: List<StrokePoint>, minSegment: Float): List<StrokePoint> {
+        if (points.size <= 2) return points
+        val out = ArrayList<StrokePoint>(points.size)
+        out.add(points.first())
+        for (i in 1 until points.lastIndex) {
+            val cur = points[i]
+            val prev = out.last()
+            if (hypot(cur.x - prev.x, cur.y - prev.y) >= minSegment) {
+                out.add(cur)
+            }
+        }
+        val last = points.last()
+        if (hypot(last.x - out.last().x, last.y - out.last().y) >= 0.1f || out.size == 1) {
+            out.add(last)
+        }
+        return out
+    }
+
+    /**
+     * One Chaikin corner-cutting refinement for live preview only. The zero-phase Gaussian
+     * passes above are tuned for committed strokes (corner preservation), but on slow dense
+     * strokes the resampled centreline keeps residual micro-reversals whose normals make
+     * the ribbon flicker. A single 3/4-1/4 corner cut removes those reversals while
+     * pinning both endpoints exactly; committed geometry never goes through here.
+     */
+    private fun chaikinCornerCut(points: List<StrokePoint>): List<StrokePoint> {
+        val out = ArrayList<StrokePoint>(points.size * 2)
+        out.add(points.first())
+        for (i in 0 until points.lastIndex) {
+            val a = points[i]
+            val b = points[i + 1]
+            out.add(
+                a.copy(
+                    x = a.x * 0.75f + b.x * 0.25f,
+                    y = a.y * 0.75f + b.y * 0.25f,
+                    pressure = a.pressure * 0.75f + b.pressure * 0.25f,
+                    tilt = a.tilt * 0.75f + b.tilt * 0.25f,
+                    orientation = a.orientation * 0.75f + b.orientation * 0.25f,
+                    timestampMs = a.timestampMs + ((b.timestampMs - a.timestampMs) * 0.25f).toLong(),
+                ),
+            )
+            out.add(
+                a.copy(
+                    x = a.x * 0.25f + b.x * 0.75f,
+                    y = a.y * 0.25f + b.y * 0.75f,
+                    pressure = a.pressure * 0.25f + b.pressure * 0.75f,
+                    tilt = a.tilt * 0.25f + b.tilt * 0.75f,
+                    orientation = a.orientation * 0.25f + b.orientation * 0.75f,
+                    timestampMs = a.timestampMs + ((b.timestampMs - a.timestampMs) * 0.75f).toLong(),
+                ),
+            )
+        }
+        out.add(points.last())
+        return out
+    }
+
+    private fun smoothPressureLight(
+        points: List<StrokePoint>,
+        pressureEnabled: Boolean,
+    ): List<StrokePoint> {
+        if (!pressureEnabled || points.size < 3) return points
+        val raw = FloatArray(points.size) { points[it].pressure.coerceIn(0.15f, 1.25f) }
+        val sm = raw.copyOf()
+        repeat(2) {
+            val prev = sm.copyOf()
+            for (i in 1 until points.lastIndex) {
+                sm[i] = (prev[i - 1] + 2f * prev[i] + prev[i + 1]) * 0.25f
+            }
+        }
+        // Keep the live tip at full width: no end taper here.
+        sm[points.lastIndex] = raw[points.lastIndex]
+        return points.mapIndexed { idx, pt -> pt.copy(pressure = sm[idx]) }
+    }
+
     private fun deduplicate(points: List<StrokePoint>, minDist: Float): List<StrokePoint> {
         val out = ArrayList<StrokePoint>(points.size)
         out.add(points.first())

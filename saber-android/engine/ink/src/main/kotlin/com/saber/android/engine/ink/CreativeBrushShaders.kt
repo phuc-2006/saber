@@ -236,13 +236,9 @@ object CreativeBrushShaders {
         strokeSize: Float,
         lineStyle: LineStyle,
         pressureEnabled: Boolean,
+        smoothingStrength: Float = 0.65f,
     ) {
         if (points.isEmpty()) return
-        val useRibbon = pressureEnabled &&
-            lineStyle == LineStyle.SOLID &&
-            points.size >= 3 &&
-            (toolType == ToolType.FOUNTAIN_PEN || toolType == ToolType.BRUSH_PEN || toolType == ToolType.CALLIGRAPHY)
-
         if (points.size == 1) {
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
@@ -252,15 +248,29 @@ object CreativeBrushShaders {
             return
         }
 
+        // Slow strokes arrive as dense near-duplicate samples whose raw normals/tangents
+        // swing wildly and make the ribbon flicker. Run the same dedupe/resample/smooth
+        // pipeline the committed stroke uses so the preview matches the dry ink.
+        val previewPoints = if (points.size >= 3) {
+            smoothPreviewPoints(points, toolType, strokeSize, smoothingStrength, pressureEnabled)
+        } else {
+            points
+        }
+
+        val useRibbon = pressureEnabled &&
+            lineStyle == LineStyle.SOLID &&
+            previewPoints.size >= 3 &&
+            (toolType == ToolType.FOUNTAIN_PEN || toolType == ToolType.BRUSH_PEN || toolType == ToolType.CALLIGRAPHY)
+
         if (useRibbon) {
-            val ribbon = buildVariableWidthRibbonPath(points, strokeSize, toolType)
+            val ribbon = buildVariableWidthRibbonPath(previewPoints, strokeSize, toolType, liveTip = true)
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 color = colorInt
             }
             canvas.drawPath(ribbon, fillPaint)
         } else {
-            val path = buildSmoothCenterlinePath(points, isAngularShape = false)
+            val path = buildSmoothCenterlinePath(previewPoints, isAngularShape = false)
             val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeCap = if (toolType == ToolType.HIGHLIGHTER) Paint.Cap.SQUARE else Paint.Cap.ROUND
@@ -271,6 +281,127 @@ object CreativeBrushShaders {
             }
             canvas.drawPath(path, p)
         }
+    }
+
+    /**
+     * Smoothed/resampled point list used for the live preview ribbon. Pure (no Android
+     * graphics types) so plain unit tests can assert preview geometry. Delegates to
+     * [StrokeOptimizer.smoothPreviewPoints]: identical dedupe/resample/smooth pipeline
+     * as committed strokes, minus pressure synthesis and end taper.
+     */
+    fun smoothPreviewPoints(
+        points: List<StrokePoint>,
+        toolType: ToolType,
+        strokeSize: Float,
+        strength: Float = 0.65f,
+        pressureEnabled: Boolean = true,
+    ): List<StrokePoint> = StrokeOptimizer.smoothPreviewPoints(
+        rawPoints = points,
+        toolType = toolType,
+        strokeSize = strokeSize,
+        strength = strength,
+        pressureEnabled = pressureEnabled,
+    )
+
+    /**
+     * Closed outline vertices (left edge -> tip -> right edge -> start) matching the
+     * polygon [buildVariableWidthRibbonPath] fills. Pure helper for unit tests so the
+     * preview ribbon can be bounds/self-intersection checked without a Canvas.
+     * Uses the live-preview round tip (see [buildVariableWidthRibbonPath] `liveTip`).
+     */
+    fun ribbonOutlinePoints(
+        pts: List<StrokePoint>,
+        baseSize: Float,
+        toolType: ToolType,
+    ): List<Pair<Float, Float>> {
+        val n = pts.size
+        if (n < 2) return emptyList()
+
+        var lastNx = 0f
+        var lastNy = 1f
+        val leftX = FloatArray(n)
+        val leftY = FloatArray(n)
+        val rightX = FloatArray(n)
+        val rightY = FloatArray(n)
+        val radii = FloatArray(n)
+        for (i in 0 until n) {
+            val prev = pts[(i - 1).coerceAtLeast(0)]
+            val next = pts[(i + 1).coerceAtMost(n - 1)]
+            val dx = next.x - prev.x
+            val dy = next.y - prev.y
+            val len = hypot(dx, dy)
+            val nx: Float
+            val ny: Float
+            if (len > 1e-4f) {
+                nx = -dy / len
+                ny = dx / len
+                lastNx = nx
+                lastNy = ny
+            } else {
+                nx = lastNx
+                ny = lastNy
+            }
+            val halfW = ribbonHalfWidth(pts[i].pressure, baseSize, toolType, dx, dy)
+            radii[i] = halfW
+            leftX[i] = pts[i].x + nx * halfW
+            leftY[i] = pts[i].y + ny * halfW
+            rightX[i] = pts[i].x - nx * halfW
+            rightY[i] = pts[i].y - ny * halfW
+        }
+
+        val out = ArrayList<Pair<Float, Float>>(2 * n + 2)
+        for (i in 0 until n) out.add(leftX[i] to leftY[i])
+        val end = pts[n - 1]
+        if (toolType != ToolType.CALLIGRAPHY) {
+            // Round live tip: semicircle sampled around the endpoint normal.
+            val endPrev = pts[n - 2]
+            var tx = end.x - endPrev.x
+            var ty = end.y - endPrev.y
+            val elen = hypot(tx, ty)
+            if (elen > 1e-4f) {
+                tx /= elen
+                ty /= elen
+            } else {
+                tx = lastNy
+                ty = -lastNx
+            }
+            val endR = radii[n - 1]
+            val nx = -ty
+            val ny = tx
+            val steps = 6
+            for (s in 1 until steps) {
+                val a = PI * s.toDouble() / steps
+                val ca = cos(a).toFloat()
+                val sa = sin(a).toFloat()
+                // Point = end + R*(ca*tangent + sa*normal), sweeping left -> tip -> right.
+                out.add((end.x + endR * (ca * tx + sa * nx)) to (end.y + endR * (ca * ty + sa * ny)))
+            }
+        }
+        for (i in n - 1 downTo 0) out.add(rightX[i] to rightY[i])
+        if (toolType != ToolType.CALLIGRAPHY) {
+            out.add(leftX[0] to leftY[0])
+        }
+        return out
+    }
+
+    private fun ribbonHalfWidth(
+        pressure: Float,
+        baseSize: Float,
+        toolType: ToolType,
+        dx: Float,
+        dy: Float,
+    ): Float {
+        val p = pressure.coerceIn(0.15f, 1.25f)
+        val widthMultiplier = when (toolType) {
+            ToolType.BRUSH_PEN -> 0.34f + p * 1.18f
+            ToolType.CALLIGRAPHY -> {
+                val angle = atan2(dy.toDouble(), dx.toDouble())
+                val nib = 0.32f + 0.88f * abs(sin(angle - PI / 4.0)).toFloat()
+                nib * (0.72f + p * 0.48f)
+            }
+            else -> 0.52f + p * 0.78f // Fountain Pen
+        }
+        return (baseSize * widthMultiplier * 0.5f).coerceAtLeast(0.45f)
     }
 
     private fun drawStrokeVector(
@@ -375,6 +506,7 @@ object CreativeBrushShaders {
         pts: List<StrokePoint>,
         baseSize: Float,
         toolType: ToolType,
+        liveTip: Boolean = false,
     ): Path {
         val n = pts.size
         if (n < 2) return Path()
@@ -407,17 +539,7 @@ object CreativeBrushShaders {
                 ny = lastNy
             }
 
-            val p = pts[i].pressure.coerceIn(0.15f, 1.25f)
-            val widthMultiplier = when (toolType) {
-                ToolType.BRUSH_PEN -> 0.34f + p * 1.18f
-                ToolType.CALLIGRAPHY -> {
-                    val angle = atan2(dy.toDouble(), dx.toDouble())
-                    val nib = 0.32f + 0.88f * abs(sin(angle - PI / 4.0)).toFloat()
-                    nib * (0.72f + p * 0.48f)
-                }
-                else -> 0.52f + p * 0.78f // Fountain Pen
-            }
-            val halfW = (baseSize * widthMultiplier * 0.5f).coerceAtLeast(0.45f)
+            val halfW = ribbonHalfWidth(pts[i].pressure, baseSize, toolType, dx, dy)
             radii[i] = halfW
 
             leftX[i] = pts[i].x + nx * halfW
@@ -437,20 +559,52 @@ object CreativeBrushShaders {
         }
         path.lineTo(leftX[n - 1], leftY[n - 1])
 
-        // Smooth rounded endcap around final point (unless Calligraphy flat nib)
+        // Endcap around final point (unless Calligraphy flat nib). Committed strokes keep
+        // the tangent-extension cap below. The live preview instead anchors a round cap on
+        // the endpoint normal: extending along the noisiest last-segment tangent makes the
+        // wet tip jump/flicker, especially on slow strokes.
         if (toolType != ToolType.CALLIGRAPHY) {
             val endPt = pts[n - 1]
             val endPrev = pts[n - 2]
-            val edx = endPt.x - endPrev.x
-            val edy = endPt.y - endPrev.y
-            val elen = hypot(edx, edy).coerceAtLeast(1e-4f)
-            val tx = edx / elen
-            val ty = edy / elen
-            val endR = radii[n - 1]
-            val tipX = endPt.x + tx * endR
-            val tipY = endPt.y + ty * endR
-            path.quadTo(leftX[n - 1] + tx * endR, leftY[n - 1] + ty * endR, tipX, tipY)
-            path.quadTo(rightX[n - 1] + tx * endR, rightY[n - 1] + ty * endR, rightX[n - 1], rightY[n - 1])
+            var edx = endPt.x - endPrev.x
+            var edy = endPt.y - endPrev.y
+            val elen = hypot(edx, edy)
+            if (liveTip) {
+                if (elen > 1e-4f) {
+                    edx /= elen
+                    edy /= elen
+                } else {
+                    edx = lastNy
+                    edy = -lastNx
+                }
+                val endR = radii[n - 1]
+                val nx = -edy
+                val ny = edx
+                val tipX = endPt.x + edx * endR
+                val tipY = endPt.y + edy * endR
+                // Control points stay on the cap circle (end +/- R*normal, tip +/- R*tangent
+                // offsets collapse to the semicircle through the tip), so the quad bulge is
+                // centred on the endpoint instead of chasing the raw tangent.
+                path.quadTo(
+                    endPt.x + nx * endR + edx * endR * 0.55f,
+                    endPt.y + ny * endR + edy * endR * 0.55f,
+                    tipX, tipY,
+                )
+                path.quadTo(
+                    endPt.x - nx * endR + edx * endR * 0.55f,
+                    endPt.y - ny * endR + edy * endR * 0.55f,
+                    rightX[n - 1], rightY[n - 1],
+                )
+            } else {
+                val l = elen.coerceAtLeast(1e-4f)
+                val tx = edx / l
+                val ty = edy / l
+                val endR = radii[n - 1]
+                val tipX = endPt.x + tx * endR
+                val tipY = endPt.y + ty * endR
+                path.quadTo(leftX[n - 1] + tx * endR, leftY[n - 1] + ty * endR, tipX, tipY)
+                path.quadTo(rightX[n - 1] + tx * endR, rightY[n - 1] + ty * endR, rightX[n - 1], rightY[n - 1])
+            }
         } else {
             path.lineTo(rightX[n - 1], rightY[n - 1])
         }
