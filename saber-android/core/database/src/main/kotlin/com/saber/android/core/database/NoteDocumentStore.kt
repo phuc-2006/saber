@@ -91,7 +91,14 @@ class NoteDocumentStore @Inject constructor(
 
     suspend fun importFromSbn2Bytes(bytes: ByteArray, noteId: String, title: String): NoteDocument =
         withContext(Dispatchers.IO) {
-            val doc = Sbn2Codec.readSbn2(bytes, noteId = noteId, title = title)
+            val isZipArchive = bytes.size >= 4 &&
+                bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte() &&
+                bytes[2] == 3.toByte() && bytes[3] == 4.toByte()
+            val doc = if (isZipArchive) {
+                Sbn2Codec.readSba(bytes, noteId = noteId, title = title)
+            } else {
+                Sbn2Codec.readSbn2(bytes, noteId = noteId, title = title)
+            }
             saveDocument(doc)
             doc
         }
