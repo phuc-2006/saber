@@ -209,6 +209,7 @@ class LowLatencyInkCanvasView(
     private var multiTouchMaxPointers = 0
     private var multiTouchDownTime = 0L
     private var multiTouchMovedDistance = 0f
+    private var multiTouchScaleChanged = false
 
     private val holdToDrawRunnable = Runnable {
         if (!activeStrokeUsedRuler && isDrawingPen(activePointerTool) && activeRawPoints.size >= 4) {
@@ -282,6 +283,12 @@ class LowLatencyInkCanvasView(
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 if (zoomLocked || isDraggingRuler || stylusSessionLockedOutFingers) return false
+                // A symmetric pinch keeps focus stationary, so focus travel
+                // alone cannot distinguish zoom from a 2-finger tap.
+                // Any real scale change must veto tap-undo (#643/#1020).
+                if (kotlin.math.abs(detector.scaleFactor - 1f) > 0.01f) {
+                    multiTouchScaleChanged = true
+                }
                 viewport.zoomAround(detector.focusX, detector.focusY, detector.scaleFactor)
                 viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds, topMarginPx = topOffsetPx())
                 notifyViewportAndActivePage()
@@ -688,6 +695,7 @@ class LowLatencyInkCanvasView(
                     if (multiTouchDownTime == 0L) {
                         multiTouchDownTime = event.eventTime
                         multiTouchMovedDistance = 0f
+                        multiTouchScaleChanged = false
                     }
                     val (fx, fy) = focusPoint(event)
                     lastPanFocusX = fx
@@ -732,9 +740,16 @@ class LowLatencyInkCanvasView(
                     vectorCanvasView.invalidate()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // Upstream #643/#1020: a real pinch (scale changed) or a
+                    // system CANCEL is never a deliberate 2-finger tap-undo.
                     val elapsed = event.eventTime - multiTouchDownTime
                     val tapSlop = 28f * resources.displayMetrics.density.coerceAtLeast(1f)
-                    if (twoFingerUndoEnabled && elapsed < 280L && multiTouchMovedDistance < tapSlop) {
+                    if (actionMasked == MotionEvent.ACTION_UP &&
+                        twoFingerUndoEnabled &&
+                        !multiTouchScaleChanged &&
+                        elapsed < 280L &&
+                        multiTouchMovedDistance < tapSlop
+                    ) {
                         if (multiTouchMaxPointers == 2) callbacks?.onTwoFingerTapUndo()
                         else if (multiTouchMaxPointers >= 3) callbacks?.onThreeFingerTapRedo()
                     }
@@ -742,6 +757,7 @@ class LowLatencyInkCanvasView(
                     multiTouchMaxPointers = 0
                     multiTouchDownTime = 0L
                     multiTouchMovedDistance = 0f
+                    multiTouchScaleChanged = false
                 }
             }
             return true

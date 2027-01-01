@@ -885,6 +885,92 @@ class SaberRealUserQaAuditTest {
             committed.all { stroke -> stroke.points.all { it.x <= pressPageX + 24f } },
         )
     }
+    // Upstream #600/#1312/#1700 + #643/#1020: a single pen tap (DOWN+UP,
+    // no MOVE) must commit a dot; a quick symmetric pinch (focus cannot
+    // move enough to trip tap-slop) must zoom, never undo.
+    @Test
+    @Config(qualifiers = "w1024dp-h700dp-xhdpi")
+    fun journey12_upstreamDotsAndPinchUndoGuards() {
+        val noteId = runBlocking {
+            repository.createNote(
+                title = "Upstream dots pinch QA",
+                canvasMode = CanvasMode.PAGED_VERTICAL,
+                paperTemplate = PaperTemplate.COLLEGE_LTR,
+            )
+        }
+        val vm = mountEditor(noteId, dark = false)
+        val canvasView = findInkCanvasView()!!
+        val baseX = canvasView.offsetX + 200f * canvasView.scaleFactor
+        val baseY = canvasView.offsetY + 280f * canvasView.scaleFactor
+        val s = canvasView.scaleFactor
+
+        // --- #600/#1700/#1312: single tap, no MOVE, must commit a dot ---
+        dispatchTouchStrokeThroughRoot(
+            points = listOf(baseX to baseY, baseX to baseY),
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+        )
+        waitUntilSettled { vm.uiState.value.currentPage.strokes.isNotEmpty() }
+        assertTrue(
+            "Single pen tap must commit a dot stroke",
+            vm.uiState.value.currentPage.strokes.isNotEmpty(),
+        )
+
+        // Draw a second, longer stroke so undo has something visible to pop.
+        dispatchTouchStrokeThroughRoot(
+            points = (0..12).map { i -> (baseX + i * 18f * s) to (baseY + 120f * s) },
+            toolType = MotionEvent.TOOL_TYPE_STYLUS,
+        )
+        waitUntilSettled { vm.uiState.value.currentPage.strokes.size >= 2 }
+        val strokesBeforePinch = vm.uiState.value.currentPage.strokes.size
+
+        // --- #643/#1020: quick symmetric pinch (stationary focus) must
+        // zoom and MUST NOT undo. ---
+        val decor = composeRule.activity.window.decorView
+        val cx = baseX + 200f * s
+        val cy = baseY + 60f * s
+        val downTime = SystemClock.uptimeMillis()
+        composeRule.runOnUiThread {
+            dispatchRawMultiEvent(decor, downTime, downTime, MotionEvent.ACTION_DOWN, listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (cx - 40f * s) to cy)))
+            dispatchRawMultiEvent(
+                decor, downTime, downTime + 10L,
+                MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(
+                    Triple(0, MotionEvent.TOOL_TYPE_FINGER, (cx - 40f * s) to cy),
+                    Triple(1, MotionEvent.TOOL_TYPE_FINGER, (cx + 40f * s) to cy),
+                ),
+            )
+            for (i in 1..6) {
+                val spread = (40f + i * 22f) * s
+                dispatchRawMultiEvent(
+                    decor, downTime, downTime + 10L + i * 12L, MotionEvent.ACTION_MOVE,
+                    listOf(
+                        Triple(0, MotionEvent.TOOL_TYPE_FINGER, (cx - spread) to cy),
+                        Triple(1, MotionEvent.TOOL_TYPE_FINGER, (cx + spread) to cy),
+                    ),
+                )
+            }
+            dispatchRawMultiEvent(
+                decor, downTime, downTime + 90L,
+                MotionEvent.ACTION_POINTER_UP or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT),
+                listOf(
+                    Triple(0, MotionEvent.TOOL_TYPE_FINGER, (cx - 172f * s) to cy),
+                    Triple(1, MotionEvent.TOOL_TYPE_FINGER, (cx + 172f * s) to cy),
+                ),
+            )
+            dispatchRawMultiEvent(
+                decor, downTime, downTime + 100L, MotionEvent.ACTION_UP,
+                listOf(Triple(0, MotionEvent.TOOL_TYPE_FINGER, (cx - 172f * s) to cy)),
+            )
+        }
+        composeRule.waitForIdle()
+        ShadowLooper.idleMainLooper()
+        assertEquals(
+            "Symmetric pinch must zoom, never undo committed strokes",
+            strokesBeforePinch,
+            vm.uiState.value.currentPage.strokes.size,
+        )
+    }
+
 
     private fun findInkCanvasView(): LowLatencyInkCanvasView? {
         fun search(v: View): LowLatencyInkCanvasView? {
