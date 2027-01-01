@@ -1,5 +1,7 @@
 package com.saber.android
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -12,6 +14,8 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.runtime.collectAsState
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -32,11 +36,26 @@ class MainActivity : ComponentActivity() {
 
     @Inject
     lateinit var preferencesRepository: PreferencesRepository
+    // Upstream #1176/#1460: file opened via VIEW (Files app, DingTalk,
+    // share targets). Manifest already filters pdf/sbn2/sba/sda; the
+    // Uri must actually reach HomeScreen's import paths.
+    private val externalUri = MutableStateFlow<Uri?>(null)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.action == Intent.ACTION_VIEW) {
+            externalUri.value = intent.data
+        }
+    }
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (intent.action == Intent.ACTION_VIEW) {
+            externalUri.value = intent.data
+        }
         setContent {
             val prefs by preferencesRepository.preferences.collectAsStateWithLifecycle(
                 initialValue = UserPreferences(),
@@ -80,6 +99,7 @@ class MainActivity : ComponentActivity() {
                             onOpenNote = { noteId ->
                                 navController.navigate("editor/$noteId")
                             },
+                            externalUri = externalUri.collectAsState().value,
                         )
                     }
                     composable(

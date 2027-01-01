@@ -716,6 +716,7 @@ fun EditorAnchoredPopover(
     onCloseTab: (String) -> Unit,
     onExportPdf: () -> Unit,
     onExportSbn2: () -> Unit,
+    onExportPng: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val cfg = uiState.toolConfig
@@ -1197,6 +1198,10 @@ fun EditorAnchoredPopover(
                     StudyToolActionRow(Icons.Rounded.SaveAlt, "Export as Saber .sbn2 (BSON v19)") {
                         onDismiss()
                         onExportSbn2()
+                    }
+                    StudyToolActionRow(Icons.Rounded.Image, "Export Current Page as PNG") {
+                        onDismiss()
+                        onExportPng()
                     }
                 }
 

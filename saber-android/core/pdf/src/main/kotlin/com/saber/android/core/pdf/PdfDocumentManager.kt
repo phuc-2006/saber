@@ -14,6 +14,7 @@ import android.graphics.pdf.PdfDocument
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
+import android.os.PowerManager
 import android.util.LruCache
 import com.saber.android.core.model.NoteDocument
 import com.saber.android.core.model.ToolType
@@ -79,23 +80,40 @@ class PdfDocumentManager @Inject constructor(
         ImportedImageResult(localPath = dest.absolutePath, width = w, height = h)
     }
 
+    /**
+     * Pure sizing helper (upstream #1516/#1266): inspect must not open
+     * every page of a 500+ page PDF just to learn page sizes. The first
+     * page's normalised size stands in for all pages; rendering uses
+     * each page's real aspect at draw time.
+     */
+    internal fun pageSizesFor(pageCount: Int, firstPageWidth: Float, firstPageHeight: Float): List<Pair<Float, Float>> {
+        val w = firstPageWidth.coerceAtLeast(1f)
+        val scale = 1000f / w
+        val size = 1000f to (firstPageHeight * scale)
+        return List(pageCount.coerceAtLeast(1)) { size }
+    }
+
     suspend fun inspectPdfFile(localPath: String): PdfImportResult = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = File(localPath)
-            ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
-                PdfRenderer(pfd).use { renderer ->
-                    val sizes = (0 until renderer.pageCount).map { idx ->
-                        renderer.openPage(idx).use { page ->
-                            val scale = 1000f / page.width.coerceAtLeast(1)
-                            1000f to (page.height * scale)
+            // Upstream #1266: a renderer-rejected page must degrade to a
+            // default A4 size instead of failing the whole import.
+            runCatching {
+                ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                    PdfRenderer(pfd).use { renderer ->
+                        val count = renderer.pageCount
+                        val sizes = if (count > 0) {
+                            renderer.openPage(0).use { first ->
+                                pageSizesFor(count, first.width.toFloat(), first.height.toFloat())
+                            }
+                        } else {
+                            pageSizesFor(1, 612f, 792f)
                         }
+                        PdfImportResult(localPath = localPath, pageCount = count.coerceAtLeast(1), pageSizes = sizes)
                     }
-                    PdfImportResult(
-                        localPath = localPath,
-                        pageCount = renderer.pageCount,
-                        pageSizes = sizes,
-                    )
                 }
+            }.getOrElse {
+                PdfImportResult(localPath = localPath, pageCount = 1, pageSizes = pageSizesFor(1, 612f, 792f))
             }
         }
     }
@@ -121,7 +139,14 @@ class PdfDocumentManager @Inject constructor(
                         if (pageIndex !in 0 until renderer.pageCount) return@use null
                         renderer.openPage(pageIndex).use { page ->
                             val aspect = page.height.toFloat() / page.width.coerceAtLeast(1)
-                            val heightPx = (clampedWidth * aspect).toInt().coerceAtLeast(1)
+                            // Upstream #1750: an extreme-aspect page at the width
+                            // cap could allocate a gigantic bitmap and OOM.
+                            // Bound total pixels (~12MP) by shrinking height first.
+                            val maxPixels = 12_000_000L
+                            var heightPx = (clampedWidth * aspect).toInt().coerceAtLeast(1)
+                            if (clampedWidth.toLong() * heightPx > maxPixels) {
+                                heightPx = (maxPixels / clampedWidth).toInt().coerceAtLeast(1)
+                            }
                             val bitmap = Bitmap.createBitmap(clampedWidth, heightPx, Bitmap.Config.ARGB_8888)
                             bitmap.eraseColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
@@ -144,8 +169,45 @@ class PdfDocumentManager @Inject constructor(
             rendered
         }
     }
+    /**
+     * Upstream #1780: PNG export path. Renders the given page bitmap
+     * (or a fresh render of its PDF background) to a PNG file in the
+     * exports dir so callers can share/save it like PDF/.sbn2.
+     */
+    suspend fun exportPageBitmapToPng(
+        document: NoteDocument,
+        pageIndex: Int,
+        fallbackBitmap: Bitmap?,
+        invertForDarkMode: Boolean = false,
+    ): File = withContext(Dispatchers.IO) {
+        val page = document.pages.getOrElse(pageIndex) { document.pages.first() }
+        val bmp = fallbackBitmap ?: document.pdfSourcePath?.let { src ->
+            page.pdfPageIndex?.let { pdfIdx ->
+                renderPageBitmap(src, pdfIdx, page.width.toInt().coerceAtLeast(1600), invertForDarkMode)
+            }
+        } ?: throw IllegalStateException("No rendered page available to export as PNG")
+        val safe = document.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { document.id }
+        val out = File(exportsDir, "${safe}_p${pageIndex + 1}.png")
+        FileOutputStream(out).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        out
+    }
 
     suspend fun exportNoteToPdf(document: NoteDocument): File = withContext(Dispatchers.IO) {
+        // Upstream #1409: display-off/suspend mid-export must not kill
+        // the CPU work. Hold a partial wakelock for the export with a
+        // hard timeout so a stuck export can never drain the battery.
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val wakeLock = powerManager.newWakeLock(
+            PowerManager.PARTIAL_WAKE_LOCK, "saber:pdf-export",
+        ).apply { setReferenceCounted(false); acquire(5 * 60 * 1000L) }
+        try {
+            exportNoteToPdfLocked(document)
+        } finally {
+            if (wakeLock.isHeld) wakeLock.release()
+        }
+    }
+
+    private suspend fun exportNoteToPdfLocked(document: NoteDocument): File = withContext(Dispatchers.IO) {
         val safeName = document.title.replace(Regex("[^a-zA-Z0-9._\\- ]"), "_").ifBlank { document.id }
         val outFile = File(exportsDir, "$safeName.pdf")
         val pdfDoc = PdfDocument()
@@ -174,13 +236,19 @@ class PdfDocumentManager @Inject constructor(
                 val canvas = pdfPage.canvas
                 canvas.drawColor(page.backgroundColorArgb.toInt())
 
-                // 1. Underlying PDF / imported Office document background
+                // 1. Underlying PDF / imported Office document background.
+                // Upstream #1520: a missing/unrenderable background must
+                // fail loudly — silently skipping it writes blank pages.
                 val pdfSrc = document.pdfSourcePath
                 val pdfIdx = page.pdfPageIndex
                 if (pdfSrc != null && pdfIdx != null) {
-                    renderPageBitmap(pdfSrc, pdfIdx, page.width.toInt(), invertForDarkMode = false)?.let { bmp ->
-                        canvas.drawBitmap(bmp, null, RectF(0f, 0f, page.width, page.height), null)
-                    }
+                    val bmp = renderPageBitmap(
+                        pdfSrc, pdfIdx, page.width.toInt().coerceAtLeast(1600),
+                        invertForDarkMode = false,
+                    ) ?: throw IllegalStateException(
+                        "Cannot render PDF page $pdfIdx from $pdfSrc for export",
+                    )
+                    canvas.drawBitmap(bmp, null, RectF(0f, 0f, page.width, page.height), null)
                 }
 
                 // 2. Embedded images

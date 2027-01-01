@@ -187,6 +187,7 @@ fun EditorScreen(
                     accentColor = primaryColorInt,
                     pillColor = pillBgInt,
                     readOnlyMode = uiState.isReadOnly,
+                    isLoaded = uiState.isLoaded,
                 )
             },
         )
@@ -376,6 +377,7 @@ fun EditorScreen(
                 onCloseTab = { tabId -> viewModel.closeTab(tabId, onNavigateBack) },
                 onExportPdf = { viewModel.exportToPdf { shareFile(it, "application/pdf") } },
                 onExportSbn2 = { viewModel.exportToSbn2 { shareFile(it, "application/octet-stream") } },
+                onExportPng = { viewModel.exportToPng { shareFile(it, "image/png") } },
                 modifier = Modifier.align(popoverAlignment),
             )
         }

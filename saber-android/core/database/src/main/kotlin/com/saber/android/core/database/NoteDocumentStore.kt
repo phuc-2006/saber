@@ -46,8 +46,13 @@ class NoteDocumentStore @Inject constructor(
     private fun thumbFile(noteId: String): File = File(thumbsDir, "$noteId.jpg")
 
     suspend fun saveDocument(document: NoteDocument): String? = withContext(Dispatchers.IO) {
-        val target = noteFile(document.id)
-        val tmp = File(notesDir, "${document.id}.saber.json.tmp")
+        // Resolve the directory once and create it immediately before
+        // writing. Resolving notesDir twice raced with external cleanup
+        // (test teardown deleting files/notes/) and produced ENOENT on
+        // the .tmp file even though the getter calls mkdirs().
+        val dir = notesDir
+        val target = File(dir, "${document.id}.saber.json")
+        val tmp = File(dir, "${document.id}.saber.json.tmp")
         tmp.writeText(json.encodeToString(document))
         if (!tmp.renameTo(target)) {
             tmp.copyTo(target, overwrite = true)

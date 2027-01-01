@@ -2,8 +2,8 @@ package com.saber.android.core.database
 
 import android.content.Context
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -45,6 +45,8 @@ data class UserPreferences(
     val stabilization: Float = 0.35f,
     val hiddenTools: Set<ToolType> = emptySet(),
     val openTabIds: List<String> = emptyList(),
+    val colorArgb: Long = 0xFF1B1B1F.toLong(),
+    val highlighterColorArgb: Long = 0xFFFFE047.toLong(),
 ) {
     val fingerDrawingEnabled: Boolean get() = oneFingerMode == OneFingerMode.DRAW
 }
@@ -79,12 +81,15 @@ class PreferencesRepository(
         val STABILIZATION = floatPreferencesKey("stabilization")
         val HIDDEN_TOOLS = stringPreferencesKey("hidden_tools")
         val OPEN_TAB_IDS = stringPreferencesKey("open_tab_ids")
+        val COLOR_ARGB = stringPreferencesKey("color_argb")
+        val HIGHLIGHTER_COLOR_ARGB = stringPreferencesKey("highlighter_color_argb")
     }
 
     val preferences: Flow<UserPreferences> = dataStore.data.map { prefs ->
         val resolvedOneFinger = prefs[Keys.ONE_FINGER_MODE]
             ?.let { runCatching { OneFingerMode.valueOf(it) }.getOrNull() }
             ?: OneFingerMode.SCROLL
+
 
         UserPreferences(
             themeMode = prefs[Keys.THEME_MODE]?.let { runCatching { ThemeMode.valueOf(it) }.getOrNull() } ?: ThemeMode.SYSTEM,
@@ -124,6 +129,8 @@ class PreferencesRepository(
                 ?.split(",")
                 ?.filter { it.isNotBlank() }
                 ?: emptyList(),
+            colorArgb = prefs[Keys.COLOR_ARGB]?.toLongOrNull() ?: 0xFF1B1B1F.toLong(),
+            highlighterColorArgb = prefs[Keys.HIGHLIGHTER_COLOR_ARGB]?.toLongOrNull() ?: 0xFFFFE047.toLong(),
         )
     }
 
@@ -216,6 +223,13 @@ class PreferencesRepository(
 
     suspend fun setOpenTabIds(tabIds: List<String>) {
         dataStore.edit { it[Keys.OPEN_TAB_IDS] = tabIds.distinct().take(12).joinToString(",") }
+    }
+    suspend fun setColorArgb(argb: Long) {
+        dataStore.edit { it[Keys.COLOR_ARGB] = argb.toString() }
+    }
+
+    suspend fun setHighlighterColorArgb(argb: Long) {
+        dataStore.edit { it[Keys.HIGHLIGHTER_COLOR_ARGB] = argb.toString() }
     }
 
     companion object {

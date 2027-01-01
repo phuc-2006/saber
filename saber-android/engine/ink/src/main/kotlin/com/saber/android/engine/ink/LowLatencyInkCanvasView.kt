@@ -115,6 +115,7 @@ class LowLatencyInkCanvasView(
     private var toolConfig: ToolConfiguration = ToolConfiguration()
     private var invertForDarkMode: Boolean = false
     private var isReadOnlyMode: Boolean = false
+    private var isDocumentLoaded: Boolean = true
     private var selectedStrokeIds: Set<String> = emptySet()
     private var selectedPageIndex: Int = 0
     private var rulerState: RulerState = RulerState()
@@ -192,6 +193,7 @@ class LowLatencyInkCanvasView(
     private var lastStylusUpTimeMs = 0L
     private var stylusHoverViewPos: Pair<Float, Float>? = null
     private var prevHoverButtonState = 0
+    private var prevTouchButtonState = 0
 
     // Interactive Ruler drag / 2-finger rotate state (strictly body-only for fingers!)
     private var isDraggingRuler = false
@@ -208,6 +210,7 @@ class LowLatencyInkCanvasView(
     private var multiTouchMaxPointers = 0
     private var multiTouchDownTime = 0L
     private var multiTouchMovedDistance = 0f
+    private var multiTouchScaleChanged = false
 
     private val holdToDrawRunnable = Runnable {
         if (!activeStrokeUsedRuler && isDrawingPen(activePointerTool) && activeRawPoints.size >= 4) {
@@ -281,6 +284,12 @@ class LowLatencyInkCanvasView(
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScale(detector: ScaleGestureDetector): Boolean {
                 if (zoomLocked || isDraggingRuler || stylusSessionLockedOutFingers) return false
+                // A symmetric pinch keeps focus stationary, so focus travel
+                // alone cannot distinguish zoom from a 2-finger tap.
+                // Any real scale change must veto tap-undo (#643/#1020).
+                if (kotlin.math.abs(detector.scaleFactor - 1f) > 0.01f) {
+                    multiTouchScaleChanged = true
+                }
                 viewport.zoomAround(detector.focusX, detector.focusY, detector.scaleFactor)
                 viewport.clampToDocument(width.toFloat(), height.toFloat(), pageLayout.totalBounds, topMarginPx = topOffsetPx())
                 notifyViewportAndActivePage()
@@ -405,6 +414,7 @@ class LowLatencyInkCanvasView(
         accentColor: Int = primaryAccentColor,
         pillColor: Int = pillSurfaceColor,
         readOnlyMode: Boolean = false,
+        isLoaded: Boolean = true,
     ) {
         val pagesChanged = pages !== documentPages || canvasMode != mode
         val visualChanged = pagesChanged ||
@@ -430,6 +440,7 @@ class LowLatencyInkCanvasView(
         toolConfig = toolConfiguration
         invertForDarkMode = invertDark
         isReadOnlyMode = readOnlyMode
+        isDocumentLoaded = isLoaded
         selectedStrokeIds = selectedIds
         selectedPageIndex = selectedOnPageIndex.coerceIn(0, pages.lastIndex)
         if (!isDraggingRuler) {
@@ -558,6 +569,9 @@ class LowLatencyInkCanvasView(
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // Upstream #907: while openNote() is still loading, ink input must
+        // not start a stroke that the late load then overwrites.
+        if (!isDocumentLoaded) return false
         predictor?.record(event)
         val actionMasked = event.actionMasked
         val pointerCount = event.pointerCount
@@ -687,6 +701,7 @@ class LowLatencyInkCanvasView(
                     if (multiTouchDownTime == 0L) {
                         multiTouchDownTime = event.eventTime
                         multiTouchMovedDistance = 0f
+                        multiTouchScaleChanged = false
                     }
                     val (fx, fy) = focusPoint(event)
                     lastPanFocusX = fx
@@ -731,9 +746,16 @@ class LowLatencyInkCanvasView(
                     vectorCanvasView.invalidate()
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    // Upstream #643/#1020: a real pinch (scale changed) or a
+                    // system CANCEL is never a deliberate 2-finger tap-undo.
                     val elapsed = event.eventTime - multiTouchDownTime
                     val tapSlop = 28f * resources.displayMetrics.density.coerceAtLeast(1f)
-                    if (twoFingerUndoEnabled && elapsed < 280L && multiTouchMovedDistance < tapSlop) {
+                    if (actionMasked == MotionEvent.ACTION_UP &&
+                        twoFingerUndoEnabled &&
+                        !multiTouchScaleChanged &&
+                        elapsed < 280L &&
+                        multiTouchMovedDistance < tapSlop
+                    ) {
                         if (multiTouchMaxPointers == 2) callbacks?.onTwoFingerTapUndo()
                         else if (multiTouchMaxPointers >= 3) callbacks?.onThreeFingerTapRedo()
                     }
@@ -741,6 +763,7 @@ class LowLatencyInkCanvasView(
                     multiTouchMaxPointers = 0
                     multiTouchDownTime = 0L
                     multiTouchMovedDistance = 0f
+                    multiTouchScaleChanged = false
                 }
             }
             return true
@@ -836,6 +859,7 @@ class LowLatencyInkCanvasView(
                 return
             }
             requestUnbufferedDispatch(event)
+            prevTouchButtonState = event.buttonState
             activePointerId = stylusPointerId
             activePointerTool = resolvedTool
             val (docX, docY) = viewport.viewToPage(event.getX(stylusIdx), event.getY(stylusIdx))
@@ -858,10 +882,29 @@ class LowLatencyInkCanvasView(
             }
             return
         }
-
         when {
+
             actionMasked == MotionEvent.ACTION_MOVE -> {
                 if (activePointerId == stylusPointerId) {
+                    // Upstream #1410: pressing the barrel button after
+                    // tip-down must switch to erase mid-stroke instead of
+                    // silently continuing to draw with the tool cached at DOWN.
+                    val newlyPressed = event.buttonState and prevTouchButtonState.inv()
+                    prevTouchButtonState = event.buttonState
+                    val wantsErase = (newlyPressed and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 &&
+                        toolConfig.stylusHoldAction == StylusHoldAction.TEMP_ERASER
+                    if (wantsErase && activePointerTool != ToolType.ERASER) {
+                        cancelActiveDrawing(event)
+                        activePointerTool = ToolType.ERASER
+                        eraserHasMutated = false
+                        val (eDocX, eDocY) = viewport.viewToPage(event.getX(stylusIdx), event.getY(stylusIdx))
+                        val (ePage, eLocalX, eLocalY) = pageLayout.hitTestPage(eDocX, eDocY)
+                        activeStrokePageIndex = ePage
+                        eraserCursorPos = Triple(ePage, eLocalX, eLocalY)
+                        performEraseStep(ePage, eLocalX, eLocalY)
+                        vectorCanvasView.invalidate()
+                        return
+                    }
                     handlePrimaryMove(event, stylusIdx, activePointerTool)
                 }
             }

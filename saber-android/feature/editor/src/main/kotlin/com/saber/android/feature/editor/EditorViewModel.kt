@@ -139,6 +139,7 @@ class EditorViewModel @Inject constructor(
     private var copiedStrokesClipboard: List<InkStroke> = emptyList()
     private var autoSaveJob: Job? = null
     private var pdfPrefetchJob: Job? = null
+    private var lastPdfRenderBucket: Int = 1800
     private var darkModeActive = false
     private var hasRecordedDragUndo = false
 
@@ -194,6 +195,8 @@ class EditorViewModel @Inject constructor(
                         circleToLassoEnabled = prefs.circleToLassoEnabled,
                         autoDeselectEraser = prefs.autoDeselectEraser,
                         hiddenTools = prefs.hiddenTools,
+                        colorArgb = prefs.colorArgb,
+                        highlighterColorArgb = prefs.highlighterColorArgb,
                     ),
                 )
             }
@@ -266,6 +269,16 @@ class EditorViewModel @Inject constructor(
                 cfg.copy(colorArgb = argb)
             }
             state.copy(toolConfig = updated)
+        }
+        // Upstream #1057: colours must survive restart/update — persist
+        // with the same tool split the UiState update used.
+        val cfg = _uiState.value.toolConfig
+        viewModelScope.launch {
+            if (cfg.activeTool == ToolType.HIGHLIGHTER) {
+                preferencesRepository.setHighlighterColorArgb(argb)
+            } else {
+                preferencesRepository.setColorArgb(argb)
+            }
         }
         if (_uiState.value.selectedStrokeIds.isNotEmpty() && !_uiState.value.selectedStrokesAllLocked) {
             recolorSelectedStrokes(argb)
@@ -492,6 +505,19 @@ class EditorViewModel @Inject constructor(
                 state.copy(viewportScale = scale, viewportOffsetX = offsetX, viewportOffsetY = offsetY)
             }
         }
+        // Upstream #1617: re-render the visible page at higher resolution
+        // when zooming in instead of stretching the fixed 1800px bitmap.
+        // Bucketed by scale so pinch gestures don't re-render every frame;
+        // PdfRenderer LRU (keyed by width) makes repeat visits cheap.
+        val bucket = when {
+            scale >= 3.0f -> 2400
+            scale >= 1.8f -> 2000
+            else -> 1800
+        }
+        if (bucket != lastPdfRenderBucket) {
+            lastPdfRenderBucket = bucket
+            prefetchPdfWindowAround(_uiState.value.currentPageIndex, targetWidthPx = bucket)
+        }
     }
 
     fun onActivePageScrolled(pageIndex: Int) {
@@ -535,10 +561,15 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onEraserStrokeFinished() {
-        val cfg = _uiState.value.toolConfig
-        if (cfg.autoDeselectEraser && cfg.activeTool == ToolType.ERASER) {
-            _uiState.update {
-                it.copy(toolConfig = it.toolConfig.copy(activeTool = cfg.lastDrawingTool))
+        // Upstream #1918: read lastDrawingTool from the LATEST state
+        // inside the update — a snapshot taken before it can be stale
+        // (e.g. FOUNTAIN_PEN default instead of the pencil just used).
+        _uiState.update { state ->
+            val cfg = state.toolConfig
+            if (cfg.autoDeselectEraser && cfg.activeTool == ToolType.ERASER) {
+                state.copy(toolConfig = cfg.copy(activeTool = cfg.lastDrawingTool))
+            } else {
+                state
             }
         }
     }
@@ -1219,6 +1250,28 @@ class EditorViewModel @Inject constructor(
             }
         }
     }
+    // Upstream #1780: PNG export did not exist; the share sheet never
+    // appeared. Export the current page bitmap (PDF background if the
+    // page has one, else a paper-coloured canvas with ink re-drawn by
+    // the caller-visible page bitmaps map) as PNG and hand it to the
+    // same share path as PDF/.sbn2.
+    fun exportToPng(onReady: (File) -> Unit) {
+        viewModelScope.launch {
+            runCatching {
+                val state = _uiState.value
+                val file = pdfManager.exportPageBitmapToPng(
+                    document = state.document,
+                    pageIndex = state.currentPageIndex,
+                    fallbackBitmap = state.pdfPageBitmap,
+                    invertForDarkMode = darkModeActive && state.document.darkModeAutoInvert,
+                )
+                _uiState.update { it.copy(statusMessage = "Exported ${file.name}") }
+                onReady(file)
+            }.onFailure {
+                _uiState.update { st -> st.copy(statusMessage = "PNG export failed: ${it.localizedMessage}") }
+            }
+        }
+    }
 
     fun clearStatusMessage() {
         _uiState.update { it.copy(statusMessage = null) }
@@ -1287,7 +1340,7 @@ class EditorViewModel @Inject constructor(
         }
     }
 
-    private fun prefetchPdfWindowAround(centerPageIndex: Int) {
+    private fun prefetchPdfWindowAround(centerPageIndex: Int, targetWidthPx: Int = 1800) {
         val state = _uiState.value
         val pdfPath = state.document.pdfSourcePath ?: return
         val invert = darkModeActive && state.document.darkModeAutoInvert
@@ -1295,15 +1348,29 @@ class EditorViewModel @Inject constructor(
             .filter { it in state.document.pages.indices }
         pdfPrefetchJob?.cancel()
         pdfPrefetchJob = viewModelScope.launch {
-            val updated = _uiState.value.pdfPageBitmaps.toMutableMap()
-            var changed = false
+            // Upstream #1209: keep only the current window. Previously
+            // entries were only ever added, so scrolling a large PDF
+            // accumulated ~17MB bitmaps per visited page until OOM.
+            // We drop references (never recycle(): the same Bitmap
+            // instances are shared with PdfDocumentManager's tile LRU).
+            val updated = _uiState.value.pdfPageBitmaps
+                .filterKeys { it in windowIndices }
+                .toMutableMap()
+            var changed = updated.size != _uiState.value.pdfPageBitmaps.size
+            // Zoom re-render (#1617): entries already present were rendered
+            // at the previous bucket width — evict them so this pass
+            // re-renders at targetWidthPx instead of keeping blurry bitmaps.
+            if (targetWidthPx != 1800) {
+                updated.keys.removeAll(windowIndices.toSet())
+                changed = true
+            }
             for (pageIdx in windowIndices) {
                 val pdfIdx = state.document.pages[pageIdx].pdfPageIndex ?: continue
                 if (updated.containsKey(pageIdx)) continue
                 val bmp = pdfManager.renderPageBitmap(
                     localPath = pdfPath,
                     pageIndex = pdfIdx,
-                    targetWidthPx = 1800,
+                    targetWidthPx = targetWidthPx,
                     invertForDarkMode = invert,
                 )
                 if (bmp != null) {
