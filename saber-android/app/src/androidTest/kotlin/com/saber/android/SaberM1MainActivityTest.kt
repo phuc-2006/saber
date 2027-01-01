@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performScrollTo
+import androidx.core.net.toUri
 import androidx.core.content.FileProvider
 import androidx.test.espresso.intent.Intents
 import androidx.test.espresso.intent.matcher.IntentMatchers.hasAction
@@ -285,6 +286,51 @@ class SaberM1MainActivityTest {
             "export file must exist: ${exported.absolutePath}",
             exported.exists() && exported.length() > 0,
         )
+    }
+    // ------------------------------------------------------------------
+    // Journey 8 (upstream #1645/#1617/#1209/#1520): real PdfRenderer path —
+    // one source file for a multi-page PDF, render width scales with the
+    // requested width, and exporting a note backed by that PDF produces
+    // a non-empty file instead of blank pages. (Robolectric cannot count
+    // pages in these fixtures; the emulator renderer is authoritative.)
+    // ------------------------------------------------------------------
+    @Test
+    fun journey08_upstreamPdfImportRenderExport() {
+        val manager = com.saber.android.core.pdf.PdfDocumentManager(ctx)
+        // androidTest assets live in the TEST apk: read via test context,
+        // not the target app context (FileNotFoundException otherwise).
+        val testCtx = instrumentation.context
+        val src = File(ctx.cacheDir, "upstream-multipage.pdf").apply {
+            testCtx.assets.open("upstream-multipage.pdf").use { input ->
+                outputStream().use { input.copyTo(it) }
+            }
+        }
+        val result = runBlocking { manager.importPdfFromUri(src.toUri()) }
+        assertTrue("expected 12 pages, got ${result.pageCount}", result.pageCount == 12)
+        val pdfs = File(ctx.filesDir, "pdfs").listFiles().orEmpty()
+        assertTrue(
+            "expected exactly 1 stored PDF, got ${pdfs.map { it.name }}",
+            pdfs.count { it.extension == "pdf" } == 1,
+        )
+        val small = runBlocking { manager.renderPageBitmap(result.localPath, 0, 800) }
+        val large = runBlocking { manager.renderPageBitmap(result.localPath, 0, 2400) }
+        assertTrue("render at 800px failed", small != null && small.width == 800)
+        assertTrue("render at 2400px failed", large != null && large.width == 2400)
+
+        val doc = runBlocking {
+            val repo = TestSeed.repository(ctx)
+            val id = repo.createNote(
+                title = "PDF Export Source",
+                canvasMode = com.saber.android.core.model.CanvasMode.PAGED_VERTICAL,
+                paperTemplate = com.saber.android.core.model.PaperTemplate.BLANK,
+                pdfSourcePath = result.localPath,
+                pageCount = result.pageCount,
+                pageSizes = result.pageSizes,
+            )
+            repo.loadDocument(id)
+        }
+        val exported = runBlocking { manager.exportNoteToPdf(doc) }
+        assertTrue("exported PDF missing/empty: ${exported.absolutePath}", exported.exists() && exported.length() > 1000)
     }
 
     // ------------------------------------------------------------------
