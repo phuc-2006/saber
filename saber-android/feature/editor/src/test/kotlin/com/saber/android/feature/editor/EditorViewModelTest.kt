@@ -147,4 +147,67 @@ class EditorViewModelTest {
         assertEquals(note1Id, afterClose.document.id)
         assertEquals(1, afterClose.openTabs.size)
     }
+
+    // Upstream #1918: pencil -> eraser -> auto-deselect must restore the
+    // PENCIL the user was actually using, not the FOUNTAIN_PEN default.
+    @Test
+    fun eraserAutoDeselectRestoresLastDrawingTool_upstream1918() = runBlocking {
+        val noteId = repository.createNote(
+            title = "Tool Restore",
+            canvasMode = CanvasMode.PAGED_VERTICAL,
+            paperTemplate = PaperTemplate.RULED,
+        )
+        viewModel.openNote(noteId, isDarkMode = false)
+        withTimeout(5_000) {
+            while (!viewModel.uiState.value.isLoaded) { /* wait */ }
+        }
+        viewModel.selectTool(ToolType.PENCIL)
+        assertEquals(ToolType.PENCIL, viewModel.uiState.value.toolConfig.activeTool)
+        viewModel.updateToolConfig { it.copy(autoDeselectEraser = true) }
+        viewModel.selectTool(ToolType.ERASER)
+        viewModel.onEraserStrokeFinished()
+        assertEquals(
+            "Eraser auto-deselect must restore last drawing tool (PENCIL)",
+            ToolType.PENCIL,
+            viewModel.uiState.value.toolConfig.activeTool,
+        )
+    }
+
+    // Upstream #1057: a colour chosen with selectQuickColor must survive
+    // (persisted), not vanish on restart/update.
+    @Test
+    fun quickColorPersistsAcrossViewModels_upstream1057() = runBlocking {
+        val noteId = repository.createNote(
+            title = "Colour Persist",
+            canvasMode = CanvasMode.PAGED_VERTICAL,
+            paperTemplate = PaperTemplate.RULED,
+        )
+        viewModel.openNote(noteId, isDarkMode = false)
+        withTimeout(5_000) { while (!viewModel.uiState.value.isLoaded) { } }
+        val chosen = 0xFF123456L
+        viewModel.selectQuickColor(chosen)
+        assertEquals(chosen, viewModel.uiState.value.toolConfig.colorArgb)
+
+        // selectQuickColor persists asynchronously on viewModelScope.
+        // Poll the flow with a hard deadline instead of first{predicate},
+        // which can suspend forever on the test dispatcher.
+        val deadline = System.currentTimeMillis() + 5_000L
+        var persisted = prefsRepository.preferences.first().colorArgb
+        while (persisted != chosen && System.currentTimeMillis() < deadline) {
+            Thread.sleep(50)
+            persisted = prefsRepository.preferences.first().colorArgb
+        }
+        assertEquals(
+            "Chosen pen colour must be written to Preferences",
+            chosen, persisted,
+        )
+
+        val vm2 = EditorViewModel(repository, prefsRepository, pdfManager)
+        vm2.openNote(noteId, isDarkMode = false)
+        withTimeout(5_000) { while (!vm2.uiState.value.isLoaded) { } }
+        assertEquals(
+            "Reopened editor must restore persisted pen colour",
+            chosen, vm2.uiState.value.toolConfig.colorArgb,
+        )
+    }
 }

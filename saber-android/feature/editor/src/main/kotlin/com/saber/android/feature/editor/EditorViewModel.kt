@@ -195,6 +195,8 @@ class EditorViewModel @Inject constructor(
                         circleToLassoEnabled = prefs.circleToLassoEnabled,
                         autoDeselectEraser = prefs.autoDeselectEraser,
                         hiddenTools = prefs.hiddenTools,
+                        colorArgb = prefs.colorArgb,
+                        highlighterColorArgb = prefs.highlighterColorArgb,
                     ),
                 )
             }
@@ -267,6 +269,16 @@ class EditorViewModel @Inject constructor(
                 cfg.copy(colorArgb = argb)
             }
             state.copy(toolConfig = updated)
+        }
+        // Upstream #1057: colours must survive restart/update — persist
+        // with the same tool split the UiState update used.
+        val cfg = _uiState.value.toolConfig
+        viewModelScope.launch {
+            if (cfg.activeTool == ToolType.HIGHLIGHTER) {
+                preferencesRepository.setHighlighterColorArgb(argb)
+            } else {
+                preferencesRepository.setColorArgb(argb)
+            }
         }
         if (_uiState.value.selectedStrokeIds.isNotEmpty() && !_uiState.value.selectedStrokesAllLocked) {
             recolorSelectedStrokes(argb)
@@ -549,10 +561,15 @@ class EditorViewModel @Inject constructor(
     }
 
     fun onEraserStrokeFinished() {
-        val cfg = _uiState.value.toolConfig
-        if (cfg.autoDeselectEraser && cfg.activeTool == ToolType.ERASER) {
-            _uiState.update {
-                it.copy(toolConfig = it.toolConfig.copy(activeTool = cfg.lastDrawingTool))
+        // Upstream #1918: read lastDrawingTool from the LATEST state
+        // inside the update — a snapshot taken before it can be stale
+        // (e.g. FOUNTAIN_PEN default instead of the pencil just used).
+        _uiState.update { state ->
+            val cfg = state.toolConfig
+            if (cfg.autoDeselectEraser && cfg.activeTool == ToolType.ERASER) {
+                state.copy(toolConfig = cfg.copy(activeTool = cfg.lastDrawingTool))
+            } else {
+                state
             }
         }
     }
