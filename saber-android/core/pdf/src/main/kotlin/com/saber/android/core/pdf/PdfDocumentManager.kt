@@ -139,7 +139,14 @@ class PdfDocumentManager @Inject constructor(
                         if (pageIndex !in 0 until renderer.pageCount) return@use null
                         renderer.openPage(pageIndex).use { page ->
                             val aspect = page.height.toFloat() / page.width.coerceAtLeast(1)
-                            val heightPx = (clampedWidth * aspect).toInt().coerceAtLeast(1)
+                            // Upstream #1750: an extreme-aspect page at the width
+                            // cap could allocate a gigantic bitmap and OOM.
+                            // Bound total pixels (~12MP) by shrinking height first.
+                            val maxPixels = 12_000_000L
+                            var heightPx = (clampedWidth * aspect).toInt().coerceAtLeast(1)
+                            if (clampedWidth.toLong() * heightPx > maxPixels) {
+                                heightPx = (maxPixels / clampedWidth).toInt().coerceAtLeast(1)
+                            }
                             val bitmap = Bitmap.createBitmap(clampedWidth, heightPx, Bitmap.Config.ARGB_8888)
                             bitmap.eraseColor(Color.WHITE)
                             page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
