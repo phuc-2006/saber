@@ -92,6 +92,14 @@ class PdfDocumentManager @Inject constructor(
         val size = 1000f to (firstPageHeight * scale)
         return List(pageCount.coerceAtLeast(1)) { size }
     }
+    /** Largest power-of-two sample size keeping decoded dims >= destination (upstream #1672). */
+    internal fun sampleSizeFor(srcW: Int, srcH: Int, dstW: Int, dstH: Int): Int {
+        var sample = 1
+        while (srcW / (sample * 2) >= dstW.coerceAtLeast(1) && srcH / (sample * 2) >= dstH.coerceAtLeast(1)) {
+            sample *= 2
+        }
+        return sample
+    }
 
     suspend fun inspectPdfFile(localPath: String): PdfImportResult = withContext(Dispatchers.IO) {
         mutex.withLock {
@@ -251,11 +259,19 @@ class PdfDocumentManager @Inject constructor(
                     canvas.drawBitmap(bmp, null, RectF(0f, 0f, page.width, page.height), null)
                 }
 
-                // 2. Embedded images
+                // 2. Embedded images — decode bounded to the destination
+                // rect (upstream #1672: full-size decode OOMs on image-heavy notes)
                 for (img in page.images) {
                     val file = File(img.localPath)
                     if (file.exists()) {
-                        BitmapFactory.decodeFile(file.absolutePath)?.let { bmp ->
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(file.absolutePath, bounds)
+                        val sample = sampleSizeFor(
+                            srcW = bounds.outWidth, srcH = bounds.outHeight,
+                            dstW = img.width.toInt().coerceAtLeast(1), dstH = img.height.toInt().coerceAtLeast(1),
+                        )
+                        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                        BitmapFactory.decodeFile(file.absolutePath, opts)?.let { bmp ->
                             canvas.drawBitmap(bmp, null, RectF(img.x, img.y, img.x + img.width, img.y + img.height), null)
                             bmp.recycle()
                         }
