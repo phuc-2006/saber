@@ -192,6 +192,7 @@ class LowLatencyInkCanvasView(
     private var lastStylusUpTimeMs = 0L
     private var stylusHoverViewPos: Pair<Float, Float>? = null
     private var prevHoverButtonState = 0
+    private var prevTouchButtonState = 0
 
     // Interactive Ruler drag / 2-finger rotate state (strictly body-only for fingers!)
     private var isDraggingRuler = false
@@ -836,6 +837,7 @@ class LowLatencyInkCanvasView(
                 return
             }
             requestUnbufferedDispatch(event)
+            prevTouchButtonState = event.buttonState
             activePointerId = stylusPointerId
             activePointerTool = resolvedTool
             val (docX, docY) = viewport.viewToPage(event.getX(stylusIdx), event.getY(stylusIdx))
@@ -858,10 +860,29 @@ class LowLatencyInkCanvasView(
             }
             return
         }
-
         when {
+
             actionMasked == MotionEvent.ACTION_MOVE -> {
                 if (activePointerId == stylusPointerId) {
+                    // Upstream #1410: pressing the barrel button after
+                    // tip-down must switch to erase mid-stroke instead of
+                    // silently continuing to draw with the tool cached at DOWN.
+                    val newlyPressed = event.buttonState and prevTouchButtonState.inv()
+                    prevTouchButtonState = event.buttonState
+                    val wantsErase = (newlyPressed and MotionEvent.BUTTON_STYLUS_PRIMARY) != 0 &&
+                        toolConfig.stylusHoldAction == StylusHoldAction.TEMP_ERASER
+                    if (wantsErase && activePointerTool != ToolType.ERASER) {
+                        cancelActiveDrawing(event)
+                        activePointerTool = ToolType.ERASER
+                        eraserHasMutated = false
+                        val (eDocX, eDocY) = viewport.viewToPage(event.getX(stylusIdx), event.getY(stylusIdx))
+                        val (ePage, eLocalX, eLocalY) = pageLayout.hitTestPage(eDocX, eDocY)
+                        activeStrokePageIndex = ePage
+                        eraserCursorPos = Triple(ePage, eLocalX, eLocalY)
+                        performEraseStep(ePage, eLocalX, eLocalY)
+                        vectorCanvasView.invalidate()
+                        return
+                    }
                     handlePrimaryMove(event, stylusIdx, activePointerTool)
                 }
             }
