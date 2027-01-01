@@ -148,13 +148,18 @@ Future<void> updateAllFiles() async {
   });
 
   // update version file
+  final versionChanged = newVersion.buildName != oldVersion.buildName;
   await File('lib/data/version.dart').replace({
     // e.g. const int buildNumber = 5050;
     RegExp(r'buildNumber = .+;'): 'buildNumber = ${newVersion.buildNumber};',
     // e.g. const String buildName = '0.5.5';
     RegExp(r'buildName = .+;'): "buildName = '${newVersion.buildName}';",
     // e.g. const int buildYear = 2023;
-    RegExp(r'buildYear = .+;'): 'buildYear = ${DateTime.now().year};',
+    // Only roll the year forward on a real version bump. Rewriting it
+    // unconditionally makes the version check fail every January even
+    // when no release happened.
+    RegExp(r'buildYear = .+;'):
+        'buildYear = ${versionChanged ? DateTime.now().year : old_version_file.buildYear};',
   });
 
   // update pubspec
